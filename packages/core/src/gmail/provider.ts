@@ -211,6 +211,9 @@ export class GmailProvider implements Provider {
       subject: draft.subject,
       body: draft.body,
       ...(draft.inReplyTo ? { inReplyTo: draft.inReplyTo } : {}),
+      ...(draft.attachments?.length
+        ? { attachments: draft.attachments.map((a) => ({ filename: a.filename, mimeType: a.mimeType, data: Uint8Array.from(atob(a.dataBase64), (ch) => ch.charCodeAt(0)) })) }
+        : {}),
     })
     const encoded = btoa(String.fromCharCode(...new TextEncoder().encode(raw))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")
     const response = await this.api<{ id: string; threadId: string }>("/messages/send", {

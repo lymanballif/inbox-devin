@@ -159,12 +159,23 @@ export function parseDraft(input: unknown): Draft {
   }
   const to = addresses(value.to)
   if (!to.length) throw new Error("draft needs at least one recipient")
+  const attachments = Array.isArray(value.attachments)
+    ? value.attachments.flatMap((a) => {
+        if (!a || typeof a !== "object") return []
+        const att = a as Record<string, unknown>
+        if (typeof att.filename !== "string" || typeof att.dataBase64 !== "string") return []
+        if (att.dataBase64.length > 35 * 1024 * 1024) throw new Error(`attachment ${att.filename} exceeds 25 MB`)
+        return [{ filename: att.filename, mimeType: typeof att.mimeType === "string" ? att.mimeType : "application/octet-stream", dataBase64: att.dataBase64 }]
+      })
+    : undefined
   return {
     threadId: typeof value.threadId === "string" ? value.threadId : null,
     to,
     cc: addresses(value.cc),
     subject: typeof value.subject === "string" ? value.subject : "",
     body: typeof value.body === "string" ? value.body : "",
+    ...(attachments?.length ? { attachments } : {}),
+    ...(typeof value.inReplyTo === "string" ? { inReplyTo: value.inReplyTo } : {}),
   }
 }
 

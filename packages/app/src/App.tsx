@@ -490,6 +490,18 @@ function Compose() {
       <RecipientInput placeholder="Cc" value={c().cc} onChange={(cc) => s.updateCompose({ cc })} />
       <input placeholder="Subject" value={c().subject} onInput={(e) => s.updateCompose({ subject: e.currentTarget.value })} />
       <textarea placeholder="Write…" value={c().body} onInput={(e) => s.updateCompose({ body: e.currentTarget.value })} ref={(el) => c().to && queueMicrotask(() => { el.focus(); el.setSelectionRange(0, 0) })} />
+      <Show when={c().attachments?.length}>
+        <div class="compose-attachments" data-testid="compose-attachments">
+          <For each={c().attachments}>
+            {(att, index) => (
+              <span class="attachment-chip">
+                {att.filename}
+                <button class="ghost" onClick={() => s.removeAttachment(index())}>×</button>
+              </span>
+            )}
+          </For>
+        </div>
+      </Show>
       <div class="actions">
         <button onClick={() => void s.sendCompose()}>
           Send <kbd>{formatKey("mod+Enter")}</kbd>
@@ -497,6 +509,10 @@ function Compose() {
         <button class="ghost" data-testid="insert-snippet" onClick={() => void s.openSnippets()}>
           Snippet
         </button>
+        <label class="ghost attach-label" data-testid="attach-button">
+          Attach
+          <input type="file" multiple style={{ display: "none" }} onChange={(e) => void s.attachFiles(e.currentTarget.files)} />
+        </label>
         <span class="send-later-wrap">
           <button class="ghost" data-testid="send-later" onClick={() => setSendLaterOpen((v) => !v)}>
             Send later

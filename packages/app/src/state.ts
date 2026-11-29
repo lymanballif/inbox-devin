@@ -7,7 +7,7 @@ import { applyAction, threadInView, views } from "@inbox/schema"
 export const client = createClient()
 
 export type Overlay = "palette" | "help" | "snooze" | "label" | "ask" | "drafts" | "pair" | "briefing" | "snippets" | null
-export type ComposeState = { threadId: string | null; to: string; cc: string; subject: string; body: string; draftId?: string }
+export type ComposeState = { threadId: string | null; to: string; cc: string; subject: string; body: string; draftId?: string; attachments?: { filename: string; mimeType: string; dataBase64: string }[] }
 
 export const splits: View[] = ["important", "other"]
 export const viewNames: Record<View, string> = {
@@ -409,7 +409,7 @@ export async function sendCompose() {
   const compose = state.compose
   if (!compose) return
   const split = (value: string) => value.split(/[,;\s]+/).filter(Boolean)
-  const draft: Draft = { threadId: compose.threadId, to: split(compose.to).map((email) => ({ name: "", email })), cc: split(compose.cc).map((email) => ({ name: "", email })), subject: compose.subject, body: compose.body }
+  const draft: Draft = { threadId: compose.threadId, to: split(compose.to).map((email) => ({ name: "", email })), cc: split(compose.cc).map((email) => ({ name: "", email })), subject: compose.subject, body: compose.body , ...(compose.attachments?.length ? { attachments: compose.attachments } : {}) }
   if (!draft.to.length) return showToast("Add a recipient")
   // A half-typed autocomplete token (sas) must not silently become the recipient.
   if (draft.to.some((p) => !p.email.includes("@"))) return showToast("Finish or remove the incomplete recipient")
@@ -436,7 +436,7 @@ export async function scheduleComposeSend(sendAt: number) {
   const compose = state.compose
   if (!compose) return
   const split = (value: string) => value.split(/[,;\s]+/).filter(Boolean)
-  const draft: Draft = { threadId: compose.threadId, to: split(compose.to).map((email) => ({ name: "", email })), cc: split(compose.cc).map((email) => ({ name: "", email })), subject: compose.subject, body: compose.body }
+  const draft: Draft = { threadId: compose.threadId, to: split(compose.to).map((email) => ({ name: "", email })), cc: split(compose.cc).map((email) => ({ name: "", email })), subject: compose.subject, body: compose.body , ...(compose.attachments?.length ? { attachments: compose.attachments } : {}) }
   if (!draft.to.length) return showToast("Add a recipient")
   const sourceDraftId = compose.draftId
   setState("compose", null)
@@ -507,6 +507,29 @@ export async function createSnippetFromComposer() {
   const shortcut = compose.body.trim().split(/\s/)[0]?.replace(/[^a-z0-9-]/gi, "").toLowerCase() || "snippet"
   await client.saveSnippet({ shortcut: `${shortcut}-${crypto.randomUUID().slice(0, 8)}`, title: compose.subject || shortcut, subject: compose.subject, body: compose.body })
   showToast("Snippet saved")
+}
+
+export async function attachFiles(files: FileList | null) {
+  const compose = state.compose
+  if (!compose || !files?.length) return
+  const attachments = [...(compose.attachments ?? [])]
+  for (const file of files) {
+    if (file.size > 25 * 1024 * 1024) {
+      showToast(`${file.name} exceeds 25 MB`)
+      continue
+    }
+    const buffer = await file.arrayBuffer()
+    let binary = ""
+    for (const byte of new Uint8Array(buffer)) binary += String.fromCharCode(byte)
+    attachments.push({ filename: file.name, mimeType: file.type || "application/octet-stream", dataBase64: btoa(binary) })
+  }
+  updateCompose({ attachments })
+}
+
+export function removeAttachment(index: number) {
+  const compose = state.compose
+  if (!compose?.attachments) return
+  updateCompose({ attachments: compose.attachments.filter((_, i) => i !== index) })
 }
 
 export function filterAccount(index: number | null) {
