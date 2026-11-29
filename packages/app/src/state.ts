@@ -44,13 +44,14 @@ const [state, setState] = createStore({
   sidebarThreads: [] as Thread[],
   sidebarContact: null as { email: string; name: string } | null,
   snippetList: [] as import("@inbox/schema").Snippet[],
-  undoableSend: null as { id: string; expiresAt: number } | null,
+  undoableSend: null as { id: string; expiresAt: number; at: number; draft: Draft } | null,
 })
 
 export { state }
 
 const listCache = new Map<View, Thread[]>()
 const undoStack: string[] = []
+const undoTimestamps = new Map<string, number>()
 let toastTimer: ReturnType<typeof setTimeout> | undefined
 
 export const visible = () => state.search?.threads ?? state.threads
@@ -199,9 +200,22 @@ const verbs: Partial<Record<ActionType, string>> = {
   snooze: "Reminder set",
 }
 
+let actsInFlight = 0
+const actWaiters: (() => void)[] = []
+
 export async function act(type: ActionType, options: { silent?: boolean; ids?: string[]; label?: string; until?: number; mode?: "always" | "if_no_reply" } = {}) {
   const ids = options.ids ?? targets()
   if (!ids.length) return
+  actsInFlight++
+  try {
+    return await actInner(type, options, ids)
+  } finally {
+    actsInFlight--
+    if (!actsInFlight) actWaiters.splice(0).forEach((resolve) => resolve())
+  }
+}
+
+async function actInner(type: ActionType, options: { silent?: boolean; ids?: string[]; label?: string; until?: number; mode?: "always" | "if_no_reply" }, ids: string[]) {
   const action: Action = { type, threadIds: ids, label: options.label, until: options.until, mode: options.mode }
   const wasOpen = state.openId
   const wasVisible = wasOpen !== null && visible().some((t) => t.id === wasOpen)
@@ -225,18 +239,33 @@ export async function act(type: ActionType, options: { silent?: boolean; ids?: s
   })
   if (!result || options.silent) return
   undoStack.push(result.undoId)
+  undoTimestamps.set(result.undoId, Date.now())
   showToast(`${verbs[type] ?? "Done"}${ids.length > 1 ? ` · ${ids.length} conversations` : ""}`, result.undoId)
 }
 
 export async function undo() {
-  // A send inside its undo window cancels before any action undo.
+  // z undoes the most recent thing: a still-pending send cancels only when nothing newer
+  // (like archiving a conversation) happened after it. A failed cancel means the mail
+  // already went out — report that instead of silently undoing an older action.
   const pendingSend = state.undoableSend
-  if (pendingSend && Date.now() < pendingSend.expiresAt) {
+  const lastActionAt = Math.max(0, ...undoTimestamps.values())
+  if (pendingSend && Date.now() < pendingSend.expiresAt && pendingSend.at >= lastActionAt) {
     setState("undoableSend", null)
     const cancelled = await client.cancelScheduledSend(pendingSend.id).then(() => true, () => false)
-    if (cancelled) return showToast("Send cancelled")
+    if (cancelled) {
+      // Restore the composer with the draft so the user can correct and resend —
+      // the cancelled copy would otherwise be unrecoverable.
+      const d = pendingSend.draft
+      setState("compose", { threadId: d.threadId ?? null, to: d.to.map((p) => p.email).join(", "), cc: d.cc.map((p) => p.email).join(", "), subject: d.subject, body: d.body })
+      return showToast("Send cancelled — edit and resend")
+    }
+    return showToast("Already sent — too late to undo")
   }
+  // Fast typists press z before the action's server roundtrip lands — wait for it,
+  // otherwise the undo entry isn't on the stack yet and z reverts the wrong action.
+  if (actsInFlight) await new Promise<void>((resolve) => actWaiters.push(resolve))
   const id = undoStack.pop()
+  undoTimestamps.delete(id ?? "")
   if (!id) return showToast("Nothing to undo")
   const result = await client.undo(id).catch(() => null)
   if (!result) return showToast("Nothing to undo")
@@ -382,7 +411,7 @@ export async function sendCompose() {
     (result) => {
       const scheduledId = (result as { scheduledId?: string }).scheduledId
       if (scheduledId) {
-        setState("undoableSend", { id: scheduledId, expiresAt: Date.now() + 10_000 })
+        setState("undoableSend", { id: scheduledId, expiresAt: Date.now() + 10_000, at: Date.now(), draft })
         showToast("Sending… z to undo")
       } else showToast("Sent")
     },

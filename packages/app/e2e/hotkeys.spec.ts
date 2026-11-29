@@ -101,6 +101,9 @@ test("agent draft appears in header and sends only after approval", async ({ pag
 test("multi-step undo: z z undoes two actions", async ({ page }) => {
   const first = await cursor(page).getAttribute("data-id")
   await page.keyboard.press("e")
+  // Wait for the removal to land before pressing e again — otherwise the second
+  // keypress can race the optimistic update and act on the same row.
+  await expect(page.locator(`.row[data-id="${first}"]`)).toHaveCount(0)
   const second = await cursor(page).getAttribute("data-id")
   await page.keyboard.press("e")
   await expect(page.locator(`.row[data-id="${first}"]`)).toHaveCount(0)

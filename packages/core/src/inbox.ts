@@ -220,9 +220,15 @@ export class Inbox {
     // doesn't wait for the 30s sweep; sendScheduled bypasses this to actually deliver.
     const delay = this.options.undoSendMs ?? 0
     if (!bypassDelay && delay > 0) {
-      const scheduled = this.scheduleSend(draft, Date.now() + delay)
+      // The source (e.g. an approved pending draft) is consumed atomically with the
+      // schedule — approving twice or restarting must never re-queue the draft.
+      let scheduledId = ""
+      this.store.transaction(() => {
+        inTx?.()
+        scheduledId = this.scheduleSend(draft, Date.now() + delay).id
+      })
       setTimeout(() => void this.sendScheduled(), delay + 150)
-      return { thread: null as Thread | null, scheduledId: scheduled.id }
+      return { thread: null as Thread | null, scheduledId }
     }
     const now = Date.now()
     const existing = draft.threadId ? this.store.getThread(draft.threadId) : null
