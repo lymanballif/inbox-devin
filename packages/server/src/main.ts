@@ -151,7 +151,29 @@ if (!existsSync(mcpTokenPath)) writeFileSync(mcpTokenPath, crypto.randomUUID().r
 const mcpToken = process.env.INBOX_MCP_TOKEN ?? readFileSync(mcpTokenPath, "utf8").trim()
 
 const store = new Store(process.env.INBOX_DB ?? join(home, "inbox.db"))
-const inbox = new Inbox(store, new FakeProvider())
+
+// Gmail connects when OAuth tokens exist and the client credentials are configured
+// (INBOX_GMAIL_CLIENT_ID / INBOX_GMAIL_CLIENT_SECRET). `bun main.ts auth` runs the
+// loopback consent flow. Until then the demo provider keeps the app fully usable.
+const gmailClientId = process.env.INBOX_GMAIL_CLIENT_ID ?? ""
+const gmailClientSecret = process.env.INBOX_GMAIL_CLIENT_SECRET ?? ""
+if (process.argv[2] === "auth") {
+  const { runOAuthFlow } = await import("../../core/src/gmail/auth.ts")
+  if (!gmailClientId || !gmailClientSecret) {
+    console.error("Set INBOX_GMAIL_CLIENT_ID and INBOX_GMAIL_CLIENT_SECRET first (Google Cloud desktop OAuth client).")
+    process.exit(1)
+  }
+  const tokens = await runOAuthFlow(home, gmailClientId, gmailClientSecret)
+  console.log(`Gmail connected${tokens.email ? ` as ${tokens.email}` : ""} — restart the server to sync.`)
+  process.exit(0)
+}
+const { loadTokens } = await import("../../core/src/gmail/auth.ts")
+const gmailTokens = loadTokens(home)
+const provider = gmailTokens && gmailClientId
+  ? await (await import("../../core/src/gmail/provider.ts")).GmailProvider.create(home, gmailTokens, gmailClientId, gmailClientSecret)
+  : new FakeProvider()
+if (gmailTokens && gmailClientId) console.log(`gmail provider active (${provider.account.email})`)
+const inbox = new Inbox(store, provider)
 const plugins = await PluginHost.load(join(home, "plugins"), inbox)
 plugins.plugins.push({ plugin: workflowsPlugin(inbox), file: "(built-in)" })
 inbox.plugins = plugins
