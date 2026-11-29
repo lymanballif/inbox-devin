@@ -12,7 +12,6 @@ export class Inbox {
   private status: SyncStatus = { state: "idle", pending: 0 }
   private timers: ReturnType<typeof setInterval>[] = []
   private flushing: Promise<void> | null = null
-  private snoozeCheckedAt = Date.now()
 
   constructor(
     readonly store: Store,
@@ -21,17 +20,21 @@ export class Inbox {
 
   async start(options: { pollMs?: number; flushMs?: number; snoozeMs?: number } = {}) {
     if (!this.store.meta("synced")) await this.initialSync()
+    // Catch up reminders that came due while the server was off or asleep.
+    this.wakeSnoozed()
     this.timers.push(setInterval(() => void this.flush(), options.flushMs ?? 1000))
     this.timers.push(setInterval(() => void this.poll(), options.pollMs ?? 15_000))
     this.timers.push(setInterval(() => this.wakeSnoozed(), options.snoozeMs ?? 30_000))
   }
 
   // Clear reminders that came due and re-announce them, so clients show them regardless of their own clock.
+  // Since clearing sets snoozed_until NULL, querying every past-due row is safe: each thread wakes exactly once,
+  // even across restarts or long sleeps.
   wakeSnoozed(now = Date.now()) {
-    const woken = this.store.dueSnoozed(this.snoozeCheckedAt, now).map((thread) => ({ ...thread, snoozedUntil: null }))
+    const woken = this.store.dueSnoozed(now).map((thread) => ({ ...thread, snoozedUntil: null }))
+    if (!woken.length) return
     this.store.transaction(() => woken.forEach((thread) => this.store.putThread(thread)))
     woken.forEach((thread) => this.bus.publish({ type: "thread.updated", thread }))
-    this.snoozeCheckedAt = now
   }
 
   stop() {
@@ -59,6 +62,8 @@ export class Inbox {
   }
 
   syncStatus() {
+    const dead = this.store.deadCount()
+    if (dead) return { ...this.status, state: "error" as const, message: `${dead} action${dead === 1 ? "" : "s"} failed permanently`, pending: this.store.pendingCount() }
     return { ...this.status, pending: this.store.pendingCount() }
   }
 
@@ -208,6 +213,7 @@ export class Inbox {
   private async drain(): Promise<void> {
     const items = this.store.pending()
     if (!items.length) return
+    let blocked = false
     for (const item of items) {
       const ok = await (item.kind === "send"
         ? this.provider.send(JSON.parse(item.payload))
@@ -221,11 +227,12 @@ export class Inbox {
       )
       if (!ok) {
         this.store.failOutbox(item.id)
-        return
+        blocked = true
+        continue
       }
       this.store.completeOutbox(item.id)
     }
-    this.setStatus({ state: "idle" })
+    if (!blocked) this.setStatus({ state: "idle" })
     return this.drain()
   }
 

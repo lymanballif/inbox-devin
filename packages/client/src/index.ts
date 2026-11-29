@@ -30,10 +30,11 @@ export function createClient(base = "") {
     search: (q: string) => request<Response<"GET /api/search">>(`/api/search?q=${encodeURIComponent(q)}`),
     status: () => request<Response<"GET /api/status">>("/api/status"),
     ask: (prompt: string, threadId?: string) => post<Response<"POST /api/agent/ask">>("/api/agent/ask", { prompt, threadId }),
-    subscribe(onEvent: (event: Event) => void, onOpen?: () => void) {
+    subscribe(onEvent: (event: Event) => void, onOpen?: () => void, onError?: () => void) {
       const source = new EventSource(base + EVENT_PATH, { withCredentials: true })
       source.onmessage = (message) => onEvent(JSON.parse(message.data))
       if (onOpen) source.onopen = onOpen
+      if (onError) source.onerror = onError
       return () => source.close()
     },
   }

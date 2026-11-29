@@ -1,6 +1,6 @@
-import { createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js"
+import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js"
 import type { Thread } from "@inbox/schema"
-import { commands, formatKey, handleKey } from "./commands.ts"
+import { commands, formatKey, handleKey, pendingChord } from "./commands.ts"
 import * as s from "./state.ts"
 
 const ROW = 34
@@ -40,6 +40,9 @@ export function App() {
       </Show>
       <Show when={s.state.overlay === "drafts"}>
         <Drafts />
+      </Show>
+      <Show when={pendingChord()}>
+        {(chord) => <div class="chord" data-testid="chord">{chord()} …</div>}
       </Show>
       <Show when={s.state.toast}>
         {(toast) => (
@@ -117,8 +120,7 @@ function Header() {
 
 type Item = { kind: "header"; label: string } | { kind: "thread"; thread: Thread; index: number }
 
-function groupLabel(date: number) {
-  const now = new Date()
+function groupLabels(date: number, now: Date) {
   const start = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
   if (date >= start) return "Today"
   if (date >= start - 86_400_000) return "Yesterday"
@@ -131,10 +133,11 @@ function List() {
   const [height, setHeight] = createSignal(800)
   let el: HTMLDivElement | undefined
   const items = createMemo(() => {
+    const now = new Date()
     const out: Item[] = []
     let last = ""
     s.visible().forEach((thread, index) => {
-      const label = groupLabel(thread.lastDate)
+      const label = groupLabels(thread.lastDate, now)
       if (label !== last) out.push({ kind: "header", label })
       last = label
       out.push({ kind: "thread", thread, index })
@@ -156,7 +159,7 @@ function List() {
     observer.observe(el!)
     onCleanup(() => observer.disconnect())
   })
-  createMemo(() => {
+  createEffect(() => {
     const row = rowOf().get(s.state.cursor)
     if (row === undefined || !el) return
     const top = row * ROW
@@ -200,7 +203,7 @@ function Row(props: { thread: Thread; index: number; top: number }) {
       data-id={t().id}
       classList={{ cursor: s.state.cursor === props.index, unread: t().unread, selected: s.state.selected.includes(t().id) }}
       style={{ top: `${props.top}px` }}
-      onMouseMove={() => s.state.cursor !== props.index && s.setCursor(props.index)}
+      onMouseMove={(e) => (e.movementX !== 0 || e.movementY !== 0) && s.state.cursor !== props.index && s.setCursor(props.index)}
       onClick={() => s.open(props.index)}
     >
       <span class="dot" />
@@ -504,6 +507,9 @@ function Drafts() {
                 <div class="draft-actions">
                   <button class="primary" data-testid="approve-draft" onClick={() => void s.approveDraft(draft.id)}>
                     Approve &amp; send
+                  </button>
+                  <button data-testid="edit-draft" onClick={() => s.editDraft(draft.id)}>
+                    Edit
                   </button>
                   <button class="ghost" data-testid="discard-draft" onClick={() => void s.discardDraft(draft.id)}>
                     Discard

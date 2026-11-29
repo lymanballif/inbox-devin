@@ -157,3 +157,52 @@ test("approveDraft rolls back draft deletion if writing the message fails", asyn
   inbox.store.putMessage = orig
   expect(inbox.drafts().map((d) => d.id)).toEqual([draft.id])
 })
+
+test("failed outbox items back off and later items are not blocked", async () => {
+  const { inbox, provider } = await setup()
+  const first = inbox.list("important").threads[0]!.id
+  const second = inbox.list("important").threads[1]!.id
+  let failFirst = true
+  const applied: string[] = []
+  provider.apply = (action) => {
+    if (failFirst && action.threadIds[0] === first) return Promise.reject(new Error("rejected"))
+    applied.push(action.threadIds[0]!)
+    return Promise.resolve()
+  }
+  inbox.act({ type: "star", threadIds: [first] })
+  inbox.act({ type: "star", threadIds: [second] })
+  await inbox.flush()
+  // The failing item stays queued but the one behind it was still delivered.
+  expect(applied).toContain(second)
+  expect(inbox.syncStatus().pending).toBe(1)
+  // Backoff: an immediate re-flush does not retry the failed item yet.
+  failFirst = false
+  await inbox.flush()
+  expect(applied).not.toContain(first)
+})
+
+test("outbox items give up after the max attempts and surface an error state", async () => {
+  const { inbox } = await setup()
+  inbox.store.enqueue("action", { type: "star", threadIds: ["t1"] })
+  const item = inbox.store.pending()[0]!
+  for (let i = 0; i < 8; i++) inbox.store.failOutbox(item.id)
+  expect(inbox.store.pending()).toHaveLength(0)
+  expect(inbox.store.deadCount()).toBe(1)
+  expect(inbox.syncStatus().state).toBe("error")
+  expect(inbox.syncStatus().message).toMatch(/failed permanently/)
+})
+
+test("wakeSnoozed catches reminders that expired while the server was down", async () => {
+  const { inbox } = await setup()
+  const id = inbox.list("important").threads[0]!.id
+  inbox.act({ type: "snooze", threadIds: [id], until: Date.now() - 1000 })
+  const woken: string[] = []
+  inbox.bus.subscribe((event) => event.type === "thread.updated" && woken.push(event.thread.id))
+  inbox.wakeSnoozed()
+  expect(woken).toEqual([id])
+  expect(inbox.list("important").threads.some((t) => t.id === id)).toBe(true)
+  // Not re-announced on the next pass.
+  woken.length = 0
+  inbox.wakeSnoozed()
+  expect(woken).toEqual([])
+})

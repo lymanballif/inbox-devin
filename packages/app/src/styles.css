@@ -100,3 +100,4 @@ kbd { font: 11px ui-monospace, monospace; padding: 1px 5px; border: 1px solid va
   .row .snippet, .row .flags { display: none; }
   .thread { padding: 16px; }
 }
+.chord { position: fixed; right: 16px; bottom: 16px; background: #1b1d21; border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px; color: var(--accent); font-weight: 600; box-shadow: 0 8px 24px #0008; }

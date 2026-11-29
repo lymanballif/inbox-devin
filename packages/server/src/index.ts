@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs"
-import { join } from "node:path"
+import { join, resolve, sep } from "node:path"
 import type { Inbox } from "@inbox/core"
 import { EVENT_PATH, MCP_PATH } from "@inbox/protocol"
 import { parseAction, parseDraft, views, type View } from "@inbox/schema"
@@ -146,10 +146,18 @@ function pair(url: URL, token: string, peer = "127.0.0.1") {
 
 async function serveStatic(url: URL, dir?: string) {
   if (!dir || !existsSync(dir)) return new Response("UI not built. Run `bun run build`, or use the Vite dev server.", { status: 404 })
-  const path = join(dir, url.pathname.replace(/\.\.+/g, ""))
+  let pathname: string
+  try {
+    pathname = decodeURIComponent(url.pathname)
+  } catch {
+    return new Response("not found", { status: 404 })
+  }
+  const root = resolve(dir)
+  const path = resolve(root, `.${pathname}`)
+  if (path !== root && !path.startsWith(root + sep)) return new Response("not found", { status: 404 })
   const file = Bun.file(path)
   if (url.pathname !== "/" && (await file.exists())) return new Response(file)
-  return new Response(Bun.file(join(dir, "index.html")))
+  return new Response(Bun.file(join(root, "index.html")))
 }
 
 function json(body: unknown, status = 200) {

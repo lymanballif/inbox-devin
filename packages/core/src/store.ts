@@ -46,6 +46,8 @@ type DraftRow = {
 
 export type OutboxItem = { id: number; kind: "action" | "send"; payload: string; attempts: number }
 
+export const MAX_OUTBOX_ATTEMPTS = 8
+
 export class Store {
   readonly db: Database
 
@@ -92,6 +94,7 @@ export class Store {
         kind TEXT NOT NULL,
         payload TEXT NOT NULL,
         attempts INTEGER NOT NULL DEFAULT 0,
+        next_attempt_at INTEGER NOT NULL DEFAULT 0,
         created_at INTEGER NOT NULL
       );
       CREATE TABLE IF NOT EXISTS draft (
@@ -106,6 +109,10 @@ export class Store {
       );
       CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     `)
+    // Migrate pre-backoff outbox tables.
+    const columns = this.db.query<{ name: string }, []>("PRAGMA table_info(outbox)").all().map((c) => c.name)
+    if (!columns.includes("next_attempt_at"))
+      this.db.exec("ALTER TABLE outbox ADD COLUMN next_attempt_at INTEGER NOT NULL DEFAULT 0")
   }
 
   threadCount() {
@@ -122,22 +129,30 @@ export class Store {
       .map(toThread)
   }
 
-  dueSnoozed(after: number, now: number) {
+  dueSnoozed(now: number) {
     return this.db
-      .query<ThreadRow, { $after: number; $now: number }>("SELECT * FROM thread WHERE snoozed_until > $after AND snoozed_until <= $now")
-      .all({ $after: after, $now: now })
+      .query<ThreadRow, { $now: number }>("SELECT * FROM thread WHERE snoozed_until IS NOT NULL AND snoozed_until <= $now")
+      .all({ $now: now })
       .map(toThread)
   }
 
+  // One scan instead of seven: each view is a conditional aggregate over the same rows.
   counts(now = Date.now()) {
-    return Object.fromEntries(
-      views.map((view) => [
-        view,
-        this.db
-          .query<{ n: number }, { $now: number }>(`SELECT COUNT(*) AS n FROM thread WHERE ${viewSql(view)}`)
-          .get({ $now: now })!.n,
-      ]),
-    ) as Record<View, number>
+    const snoozed = "(snoozed_until IS NOT NULL AND snoozed_until > $now)"
+    const row = this.db
+      .query<Record<string, number>, { $now: number }>(
+        `SELECT
+          SUM(CASE WHEN trashed = 1 THEN 1 ELSE 0 END) AS trash,
+          SUM(CASE WHEN trashed = 0 AND starred = 1 THEN 1 ELSE 0 END) AS starred,
+          SUM(CASE WHEN trashed = 0 AND sent = 1 THEN 1 ELSE 0 END) AS sent,
+          SUM(CASE WHEN trashed = 0 AND ${snoozed} THEN 1 ELSE 0 END) AS snoozed,
+          SUM(CASE WHEN trashed = 0 AND done = 1 THEN 1 ELSE 0 END) AS done,
+          SUM(CASE WHEN trashed = 0 AND done = 0 AND NOT ${snoozed} AND important = 1 THEN 1 ELSE 0 END) AS important,
+          SUM(CASE WHEN trashed = 0 AND done = 0 AND NOT ${snoozed} AND important = 0 THEN 1 ELSE 0 END) AS other
+        FROM thread`,
+      )
+      .get({ $now: now })!
+    return Object.fromEntries(views.map((view) => [view, row[view] ?? 0])) as Record<View, number>
   }
 
   getThread(id: string) {
@@ -232,20 +247,33 @@ export class Store {
     this.db.query("INSERT INTO outbox (kind, payload, created_at) VALUES (?, ?, ?)").run(kind, JSON.stringify(payload), Date.now())
   }
 
-  pending(limit = 20) {
-    return this.db.query<OutboxItem, [number]>("SELECT id, kind, payload, attempts FROM outbox ORDER BY id LIMIT ?").all(limit)
+  pending(limit = 20, now = Date.now()) {
+    return this.db
+      .query<OutboxItem, [number, number, number]>(
+        "SELECT id, kind, payload, attempts FROM outbox WHERE next_attempt_at <= ? AND attempts < ? ORDER BY id LIMIT ?",
+      )
+      .all(now, MAX_OUTBOX_ATTEMPTS, limit)
+  }
+
+  deadCount() {
+    return this.db.query<{ n: number }, [number]>("SELECT COUNT(*) AS n FROM outbox WHERE attempts >= ?").get(MAX_OUTBOX_ATTEMPTS)!.n
   }
 
   pendingCount() {
-    return this.db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM outbox").get()!.n
+    return this.db.query<{ n: number }, [number]>("SELECT COUNT(*) AS n FROM outbox WHERE attempts < ?").get(MAX_OUTBOX_ATTEMPTS)!.n
   }
 
   completeOutbox(id: number) {
     this.db.query("DELETE FROM outbox WHERE id = ?").run(id)
   }
 
-  failOutbox(id: number) {
-    this.db.query("UPDATE outbox SET attempts = attempts + 1 WHERE id = ?").run(id)
+  // Exponential backoff capped at 5 minutes, so one rejected action can't hot-loop or jam the queue forever.
+  failOutbox(id: number, now = Date.now()) {
+    const row = this.db.query<{ attempts: number }, [number]>("SELECT attempts FROM outbox WHERE id = ?").get(id)
+    if (!row) return
+    const attempts = row.attempts + 1
+    const delay = Math.min(1000 * 2 ** Math.min(attempts, 9), 300_000)
+    this.db.query("UPDATE outbox SET attempts = ?, next_attempt_at = ? WHERE id = ?").run(attempts, now + delay, id)
   }
 
   listDrafts() {

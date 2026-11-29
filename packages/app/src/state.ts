@@ -7,7 +7,7 @@ import { applyAction, threadInView, views } from "@inbox/schema"
 export const client = createClient()
 
 export type Overlay = "palette" | "help" | "snooze" | "label" | "ask" | "drafts" | null
-export type ComposeState = { threadId: string | null; to: string; cc: string; subject: string; body: string }
+export type ComposeState = { threadId: string | null; to: string; cc: string; subject: string; body: string; draftId?: string }
 
 export const splits: View[] = ["important", "other"]
 export const viewNames: Record<View, string> = {
@@ -42,7 +42,7 @@ const [state, setState] = createStore({
 export { state }
 
 const listCache = new Map<View, Thread[]>()
-let lastUndo: string | null = null
+const undoStack: string[] = []
 let toastTimer: ReturnType<typeof setTimeout> | undefined
 
 export const visible = () => state.search?.threads ?? state.threads
@@ -50,10 +50,33 @@ export const current = () => visible()[state.cursor]
 export const targets = () => (state.selected.length ? state.selected : state.openId ? [state.openId] : current() ? [current()!.id] : [])
 
 export async function boot() {
-  client.subscribe(onEvent, () => setState("connected", true))
+  client.subscribe(
+    onEvent,
+    () => {
+      // On reconnect the stream replayed nothing, so re-pull the view and drafts we may have missed.
+      // Skip the first connect: boot() is already pulling everything.
+      if (everConnected && !state.connected) void resync()
+      everConnected = true
+      setState("connected", true)
+    },
+    () => setState("connected", false),
+  )
   const [status, pending] = await Promise.all([client.status(), client.drafts(), loadView(state.view)])
   setState({ account: status.account, sync: status.sync, drafts: pending.drafts })
   splits.filter((v) => v !== state.view).forEach((v) => void prefetchView(v))
+}
+
+let everConnected = false
+
+async function resync() {
+  // Refresh in place: keep the cursor, selection and open thread where the user left them.
+  const [pending, result] = await Promise.all([client.drafts(), client.threads(state.view)])
+  listCache.set(state.view, result.threads)
+  batch(() => {
+    setState({ drafts: pending.drafts, threads: result.threads, counts: result.counts })
+    if (state.cursor >= result.threads.length) setState("cursor", Math.max(0, result.threads.length - 1))
+  })
+  if (state.openId) void client.thread(state.openId).then((detail) => detail && setState("details", state.openId!, detail))
 }
 
 export async function loadView(view: View) {
@@ -176,14 +199,13 @@ export async function act(type: ActionType, options: { silent?: boolean; ids?: s
     return null
   })
   if (!result || options.silent) return
-  lastUndo = result.undoId
+  undoStack.push(result.undoId)
   showToast(`${verbs[type] ?? "Done"}${ids.length > 1 ? ` · ${ids.length} conversations` : ""}`, result.undoId)
 }
 
 export async function undo() {
-  if (!lastUndo) return showToast("Nothing to undo")
-  const id = lastUndo
-  lastUndo = null
+  const id = undoStack.pop()
+  if (!id) return showToast("Nothing to undo")
   const result = await client.undo(id).catch(() => null)
   if (!result) return showToast("Nothing to undo")
   applyLocal(result.threads)
@@ -244,10 +266,15 @@ function onEvent(event: Parameters<Parameters<typeof client.subscribe>[0]>[0]) {
   }
 }
 
+let searchSeq = 0
+
 export async function runSearch(query: string) {
+  const seq = ++searchSeq
   if (!query.trim()) return setState("search", { query, threads: [] })
-  const result = await client.search(query)
-  if (state.search?.query !== undefined) setState({ search: { query, threads: result.threads }, cursor: 0 })
+  const result = await client.search(query).catch(() => null)
+  // A newer keystroke or a cancelled search supersedes this response.
+  if (!result || seq !== searchSeq || !state.search) return
+  setState({ search: { query, threads: result.threads }, cursor: 0 })
 }
 
 export function startSearch() {
@@ -255,6 +282,7 @@ export function startSearch() {
 }
 
 export function endSearch() {
+  searchSeq++
   batch(() => setState({ search: null, cursor: 0, openId: null, selected: [] }))
 }
 
@@ -305,12 +333,32 @@ export async function sendCompose() {
   if (!draft.to.length) return showToast("Add a recipient")
   setState("compose", null)
   await client.send(draft).then(
-    () => showToast("Sent"),
+    () => {
+      // Sending an edited pending draft consumes it.
+      if (compose.draftId) void client.discardDraft(compose.draftId).catch(() => {})
+      showToast("Sent")
+    },
     (error: Error) => {
       setState("compose", compose)
       showToast(`Send failed: ${error.message}`)
     },
   )
+}
+
+export function editDraft(id: string) {
+  const draft = state.drafts.find((d) => d.id === id)
+  if (!draft || state.compose) return
+  batch(() => {
+    setState("overlay", null)
+    setState("compose", {
+      threadId: draft.threadId,
+      to: draft.to.map((a) => a.email).join(", "),
+      cc: draft.cc.map((a) => a.email).join(", "),
+      subject: draft.subject,
+      body: draft.body,
+      draftId: draft.id,
+    })
+  })
 }
 
 export async function approveDraft(id: string) {

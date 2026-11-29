@@ -1,3 +1,4 @@
+import { createSignal } from "solid-js"
 import type { View } from "@inbox/schema"
 import * as s from "./state.ts"
 
@@ -22,7 +23,8 @@ export const commands: Command[] = [
   { id: "prevSplit", title: "Previous split", keys: ["shift+Tab"], scope: "list", group: "Navigate", run: nextSplit(-1) },
   { id: "done", title: "Mark done", keys: ["e", "y"], scope: "mail", group: "Triage", run: () => void s.act("done") },
   { id: "undone", title: "Mark not done", keys: ["E", "shift+y"], scope: "mail", group: "Triage", run: () => void s.act("undone") },
-  { id: "trash", title: "Trash", keys: ["#", "Delete"], scope: "mail", group: "Triage", run: () => void s.act("trash") },
+  { id: "trash", title: "Trash", keys: ["#", "Delete"], scope: "mail", group: "Triage", run: () => void s.act(s.state.view === "trash" ? "untrash" : "trash") },
+  { id: "untrash", title: "Move out of trash", keys: [], scope: "mail", group: "Triage", run: () => void s.act("untrash") },
   { id: "star", title: "Star / unstar", keys: ["s"], scope: "mail", group: "Triage", run: () => s.toggle("star", "unstar", (t) => t.starred) },
   { id: "unread", title: "Mark read / unread", keys: ["u"], scope: "mail", group: "Triage", run: () => s.toggle("unread", "read", (t) => t.unread) },
   { id: "snooze", title: "Remind me", keys: ["h"], scope: "mail", group: "Triage", run: () => s.setOverlay("snooze") },
@@ -43,6 +45,7 @@ export const commands: Command[] = [
   { id: "goSent", title: "Go to Sent", keys: ["g t"], scope: "global", group: "Go", run: go("sent") },
   { id: "goSnoozed", title: "Go to Reminders", keys: ["g h"], scope: "global", group: "Go", run: go("snoozed") },
   { id: "goTrash", title: "Go to Trash", keys: ["g #"], scope: "global", group: "Go", run: go("trash") },
+  { id: "goDrafts", title: "Go to Drafts", keys: ["g d"], scope: "global", group: "Go", run: () => s.setOverlay("drafts") },
 ]
 
 function back() {
@@ -70,6 +73,12 @@ export function formatKey(key: string) {
 
 let pending: string | null = null
 let pendingTimer: ReturnType<typeof setTimeout> | undefined
+export const [pendingChord, setPendingChord] = createSignal<string | null>(null)
+
+function setPending(value: string | null) {
+  pending = value
+  setPendingChord(value)
+}
 
 export function handleKey(event: KeyboardEvent) {
   const target = event.target as HTMLElement
@@ -78,7 +87,7 @@ export function handleKey(event: KeyboardEvent) {
   if (["Shift", "Control", "Meta", "Alt", "CapsLock"].includes(event.key)) return
   const id = keyId(event)
   const sequence = pending ? `${pending} ${id}` : id
-  pending = null
+  setPending(null)
   clearTimeout(pendingTimer)
   const scope: Scope = s.state.openId ? "thread" : "list"
   const matches = (c: Command) => c.keys.includes(sequence) && (c.scope === "global" || c.scope === scope || c.scope === "mail")
@@ -91,7 +100,7 @@ export function handleKey(event: KeyboardEvent) {
   }
   if (commands.some((c) => c.keys.some((k) => k.startsWith(`${id} `)))) {
     event.preventDefault()
-    pending = id
-    pendingTimer = setTimeout(() => (pending = null), 1200)
+    setPending(id)
+    pendingTimer = setTimeout(() => setPending(null), 1200)
   }
 }
