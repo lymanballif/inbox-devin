@@ -28,7 +28,7 @@ const xml = (value: string) => value.replace(/&/g, "&amp;").replace(/</g, "&lt;"
 // is the repository root, so a relative path would otherwise point somewhere else.
 const PATH_KEYS = new Set(["INBOX_DB", "INBOX_TLS_CERT", "INBOX_TLS_KEY"])
 const passthrough = Object.entries(process.env)
-  .filter(([key, value]) => key.startsWith("INBOX_") && value !== undefined && !["INBOX_HOME", "INBOX_HOST"].includes(key))
+  .filter(([key, value]) => key.startsWith("INBOX_") && value && !["INBOX_HOME", "INBOX_HOST"].includes(key))
   .map(([key, value]) => {
     const carried = PATH_KEYS.has(key) ? resolve(value!) : value!
     return `    <key>${xml(key)}</key>\n    <string>${xml(carried)}</string>`
