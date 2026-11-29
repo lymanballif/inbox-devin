@@ -5,6 +5,7 @@ import { join } from "node:path"
 import { FakeProvider, Inbox, PluginHost, Store } from "@inbox/core"
 import { DEFAULT_PORT } from "@inbox/protocol"
 import { createHandler } from "./index.ts"
+import { workflowsPlugin } from "./workflows.ts"
 
 const LOOPBACK_HOSTS = ["127.0.0.1", "::1", "localhost"]
 
@@ -152,6 +153,7 @@ const mcpToken = process.env.INBOX_MCP_TOKEN ?? readFileSync(mcpTokenPath, "utf8
 const store = new Store(process.env.INBOX_DB ?? join(home, "inbox.db"))
 const inbox = new Inbox(store, new FakeProvider())
 const plugins = await PluginHost.load(join(home, "plugins"), inbox)
+plugins.plugins.push({ plugin: workflowsPlugin(inbox), file: "(built-in)" })
 inbox.plugins = plugins
 plugins.errors.forEach((e) => console.warn(`plugin ${e.file} failed to load: ${e.error}`))
 await inbox.start()

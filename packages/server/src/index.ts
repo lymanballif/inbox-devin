@@ -4,6 +4,7 @@ import type { Inbox } from "@inbox/core"
 import { EVENT_PATH, MCP_PATH } from "@inbox/protocol"
 import { parseAction, parseDraft, views, type View } from "@inbox/schema"
 import { ask, HttpError, mcp } from "./agent.ts"
+import { generateBriefing, teachSplit, unsubscribeThread } from "./workflows.ts"
 
 export type ServerOptions = { token: string; mcpToken?: string; staticDir?: string; pairingUrl?: string; caCert?: string }
 
@@ -80,6 +81,17 @@ async function route(inbox: Inbox, request: Request, url: URL, pairingUrl?: stri
     return json({ threads: inbox.search(url.searchParams.get("q") ?? "", Number(url.searchParams.get("limit") ?? 100)) })
   if (method === "GET" && path === "/api/status") return json({ account: inbox.account(), sync: inbox.syncStatus() })
   if (method === "GET" && path === "/api/plugins") return json({ plugins: inbox.plugins?.info() ?? [] })
+  if (method === "GET" && path === "/api/agent/briefing") return json(await generateBriefing(inbox))
+  if (method === "GET" && path === "/api/agent/activity") return json({ activity: inbox.store.agentActivity() })
+  if (method === "POST" && path.startsWith("/api/threads/") && path.endsWith("/unsubscribe")) {
+    const id = decodeURIComponent(path.slice("/api/threads/".length, -"/unsubscribe".length))
+    return json(await unsubscribeThread(inbox, id))
+  }
+  if (method === "POST" && path === "/api/rules/split") {
+    const body = (await request.json()) as { email?: string; important?: boolean }
+    if (typeof body.email !== "string" || typeof body.important !== "boolean") throw new HttpError(400, "email and important required")
+    return json(teachSplit(inbox, body.email, body.important))
+  }
   if (method === "GET" && path === "/api/pairing") {
     if (!pairingUrl) return json({ error: "pairing is only available when the server is reachable over the LAN" }, 404)
     const QRCode = await import("qrcode")

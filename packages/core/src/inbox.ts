@@ -146,7 +146,7 @@ export class Inbox {
     return this.store.listDrafts()
   }
 
-  saveDraft(draft: Draft, source: PendingDraft["source"] = "agent") {
+  saveDraft(draft: Draft & { reason?: string }, source: PendingDraft["source"] = "agent") {
     const pending: PendingDraft = { ...draft, id: `draft-${crypto.randomUUID()}`, createdAt: Date.now(), source }
     this.store.putDraft(pending)
     this.bus.publish({ type: "draft.created", draft: pending })

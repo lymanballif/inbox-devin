@@ -1,4 +1,4 @@
-import type { Action, Draft, Event, PendingDraft, SyncStatus, Thread, ThreadDetail, View } from "@inbox/schema"
+import type { Action, AgentActivity, Briefing, Draft, Event, PendingDraft, SplitRule, SyncStatus, Thread, ThreadDetail, View } from "@inbox/schema"
 
 export const DEFAULT_PORT = 4317
 
@@ -19,6 +19,10 @@ export type Api = {
   "GET /api/plugins": { response: { plugins: { name: string; file: string; commands: { id: string; title: string }[]; error?: string }[] } }
   "POST /api/plugins/commands/:id": { response: { ok: true } }
   "GET /api/pairing": { response: { url: string; svg: string } }
+  "GET /api/agent/briefing": { response: Briefing }
+  "GET /api/agent/activity": { response: { activity: AgentActivity[] } }
+  "POST /api/threads/:id/unsubscribe": { response: { kind: string; url?: string; done?: boolean; draftId?: string } }
+  "POST /api/rules/split": { body: { email: string; important: boolean }; response: { rule: SplitRule; reclassified: number } }
 }
 
 export type EventStreamMessage = Event
