@@ -383,9 +383,15 @@ export async function scheduleComposeSend(sendAt: number) {
   const split = (value: string) => value.split(/[,;\s]+/).filter(Boolean)
   const draft: Draft = { threadId: compose.threadId, to: split(compose.to).map((email) => ({ name: "", email })), cc: split(compose.cc).map((email) => ({ name: "", email })), subject: compose.subject, body: compose.body }
   if (!draft.to.length) return showToast("Add a recipient")
+  const sourceDraftId = compose.draftId
   setState("compose", null)
   await client.scheduleSend(draft, sendAt).then(
-    () => showToast(`Scheduled for ${new Date(sendAt).toLocaleString(undefined, { weekday: "short", hour: "numeric", minute: "2-digit" })}`),
+    async () => {
+      // The scheduled edit supersedes the pending draft it came from — leaving it in
+      // the approval queue would send the unedited original separately.
+      if (sourceDraftId) await client.discardDraft(sourceDraftId).catch(() => {})
+      showToast(`Scheduled for ${new Date(sendAt).toLocaleString(undefined, { weekday: "short", hour: "numeric", minute: "2-digit" })}`)
+    },
     (error: Error) => {
       setState("compose", compose)
       showToast(`Schedule failed: ${error.message}`)

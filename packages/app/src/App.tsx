@@ -305,7 +305,9 @@ function Side() {
 function RecipientInput(props: { placeholder: string; value: string; onChange: (value: string) => void; autofocus?: boolean }) {
   const [suggestions, setSuggestions] = createSignal<{ email: string; name: string }[]>([])
   const [open, setOpen] = createSignal(false)
+  const [active, setActive] = createSignal(0)
   let timer: ReturnType<typeof setTimeout> | undefined
+  let fetchedToken = ""
   const currentToken = () => props.value.split(/[,;]/).at(-1)?.trim() ?? ""
   const complete = (email: string) => {
     const parts = props.value.split(/[,;]/)
@@ -313,15 +315,23 @@ function RecipientInput(props: { placeholder: string; value: string; onChange: (
     props.onChange(parts.join(",").replace(/^,/, "").trimStart() + ", ")
     setOpen(false)
   }
+  const tokens = (value: string) => value.split(/[,;]/).slice(0, -1).map((t) => t.trim().toLowerCase())
   const query = (value: string) => {
     props.onChange(value)
     clearTimeout(timer)
     const token = value.split(/[,;]/).at(-1)?.trim() ?? ""
     if (token.length < 2) return setOpen(false)
     timer = setTimeout(() => {
+      fetchedToken = token
       void s.searchContactSuggestions(token).then((hits) => {
-        setSuggestions(hits.filter((h) => !value.includes(h.email)))
-        setOpen(hits.length > 0)
+        if (currentToken() !== token) return
+        // Dedupe against completed recipient tokens by exact address, not substring:
+        // joann@example.com must not hide ann@example.com.
+        const taken = tokens(value)
+        const filtered = hits.filter((h) => !taken.includes(h.email.toLowerCase()))
+        setSuggestions(filtered)
+        setActive(0)
+        setOpen(filtered.length > 0)
       })
     }, 120)
   }
@@ -333,10 +343,30 @@ function RecipientInput(props: { placeholder: string; value: string; onChange: (
         data-testid={`recipient-${props.placeholder.toLowerCase()}`}
         onInput={(e) => query(e.currentTarget.value)}
         onKeyDown={(e) => {
-          if ((e.key === "Tab" || e.key === "Enter") && open() && suggestions()[0]) {
+          if (e.key === "ArrowDown" && open()) {
             e.preventDefault()
-            e.stopPropagation()
-            complete(suggestions()[0]!.email)
+            setActive((i) => Math.min(i + 1, suggestions().length - 1))
+            return
+          }
+          if (e.key === "ArrowUp" && open()) {
+            e.preventDefault()
+            setActive((i) => Math.max(i - 1, 0))
+            return
+          }
+          // Cmd/Ctrl+Enter is the send shortcut — never swallow it for completion.
+          if ((e.key === "Tab" || e.key === "Enter") && !e.metaKey && !e.ctrlKey && open()) {
+            // Stale dropdown (typed past the fetched token): ignore it so Tab moves on
+            // instead of completing an unrelated contact.
+            if (currentToken() !== fetchedToken) {
+              setOpen(false)
+              return
+            }
+            const hit = suggestions()[active()]
+            if (hit) {
+              e.preventDefault()
+              e.stopPropagation()
+              complete(hit.email)
+            }
           }
           if (e.key === "Escape" && open()) {
             e.stopPropagation()
@@ -349,8 +379,12 @@ function RecipientInput(props: { placeholder: string; value: string; onChange: (
       <Show when={open()}>
         <div class="autocomplete" data-testid="autocomplete">
           <For each={suggestions()}>
-            {(hit) => (
-              <button class="autocomplete-item" onMouseDown={(e) => { e.preventDefault(); complete(hit.email) }}>
+            {(hit, index) => (
+              <button
+                class="autocomplete-item"
+                classList={{ active: index() === active() }}
+                onMouseDown={(e) => { e.preventDefault(); complete(hit.email) }}
+              >
                 <strong>{hit.name || hit.email}</strong>
                 <span>{hit.email}</span>
               </button>
