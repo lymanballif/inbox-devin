@@ -79,6 +79,7 @@ test("g then Shift+# goes to Trash without trashing", async ({ page }) => {
 
 test("agent draft appears in header and sends only after approval", async ({ page, request }) => {
   const rpc = await request.post("/mcp", {
+    headers: { authorization: "Bearer e2e-mcp-token" },
     data: {
       jsonrpc: "2.0",
       id: 1,

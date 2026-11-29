@@ -63,6 +63,9 @@ mkdirSync(home, { recursive: true })
 const tokenPath = join(home, "token")
 if (!existsSync(tokenPath)) writeFileSync(tokenPath, crypto.randomUUID().replaceAll("-", ""), { mode: 0o600 })
 const token = readFileSync(tokenPath, "utf8").trim()
+const mcpTokenPath = join(home, "mcp-token")
+if (!existsSync(mcpTokenPath)) writeFileSync(mcpTokenPath, crypto.randomUUID().replaceAll("-", ""), { mode: 0o600 })
+const mcpToken = process.env.INBOX_MCP_TOKEN ?? readFileSync(mcpTokenPath, "utf8").trim()
 
 const store = new Store(process.env.INBOX_DB ?? join(home, "inbox.db"))
 const inbox = new Inbox(store, new FakeProvider())
@@ -77,7 +80,7 @@ const server = Bun.serve({
   hostname,
   tls,
   idleTimeout: 0,
-  fetch: createHandler(inbox, { token, staticDir: join(import.meta.dir, "../../app/dist") }),
+  fetch: createHandler(inbox, { token, mcpToken, staticDir: join(import.meta.dir, "../../app/dist") }),
 })
 
 console.log(`inbox server on ${scheme}://${server.hostname}:${server.port}`)

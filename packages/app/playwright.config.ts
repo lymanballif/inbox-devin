@@ -7,7 +7,7 @@ export default defineConfig({
   use: { baseURL: `http://127.0.0.1:${port}` },
   webServer: {
     command: `rm -rf /tmp/inbox-e2e && bun ../server/src/main.ts`,
-    env: { INBOX_HOME: "/tmp/inbox-e2e", INBOX_PORT: String(port) },
+    env: { INBOX_HOME: "/tmp/inbox-e2e", INBOX_PORT: String(port), INBOX_MCP_TOKEN: "e2e-mcp-token" },
     url: `http://127.0.0.1:${port}/api/status`,
     reuseExistingServer: false,
   },

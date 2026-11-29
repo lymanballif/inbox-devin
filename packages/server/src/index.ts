@@ -5,16 +5,30 @@ import { EVENT_PATH, MCP_PATH } from "@inbox/protocol"
 import { parseAction, parseDraft, views, type View } from "@inbox/schema"
 import { ask, HttpError, mcp } from "./agent.ts"
 
-export type ServerOptions = { token: string; staticDir?: string }
+export type ServerOptions = { token: string; mcpToken?: string; staticDir?: string }
 
 export function createHandler(inbox: Inbox, options: ServerOptions) {
+  const mcpToken = options.mcpToken ?? crypto.randomUUID().replaceAll("-", "")
+  if (mcpToken === options.token) throw new Error("mcpToken must differ from token")
   return async (request: Request, server?: Peer) => {
     const url = new URL(request.url)
-    if (url.pathname === "/pair") return pair(url, options.token, server?.requestIP(request)?.address)
-    if (url.pathname.startsWith("/api/") || url.pathname === MCP_PATH) {
-      const peer = server?.requestIP(request)?.address ?? "127.0.0.1"
+    const peer = server?.requestIP(request)?.address ?? "127.0.0.1"
+    if (url.pathname === "/pair") return pair(url, options.token, peer)
+    if (url.pathname === MCP_PATH) {
       if (!LOOPBACK.includes(peer) && url.protocol !== "https:") return json({ error: "LAN access requires HTTPS" }, 403)
-      if (!authorized(request, url, options.token, peer)) return json({ error: "unauthorized" }, 401)
+      if (request.headers.get("authorization") !== `Bearer ${mcpToken}`) return json({ error: "unauthorized" }, 401)
+      if (crossSite(request)) return json({ error: "cross-origin request rejected" }, 403)
+      return route(inbox, request, url).catch((error: Error) =>
+        json({ error: error.message }, error instanceof HttpError ? error.status : 400),
+      )
+    }
+    if (url.pathname.startsWith("/api/")) {
+      if (!LOOPBACK.includes(peer) && url.protocol !== "https:") return json({ error: "LAN access requires HTTPS" }, 403)
+      const isSendOrApprove =
+        request.method === "POST" &&
+        (url.pathname === "/api/send" || (url.pathname.startsWith("/api/drafts/") && url.pathname.endsWith("/approve")))
+      if (isSendOrApprove ? !authorizedUserAction(request, url, options.token, peer) : !authorized(request, url, options.token, peer))
+        return json({ error: "unauthorized" }, 401)
       if (crossSite(request)) return json({ error: "cross-origin request rejected" }, 403)
       return route(inbox, request, url).catch((error: Error) =>
         json({ error: error.message }, error instanceof HttpError ? error.status : 400),
@@ -98,6 +112,19 @@ function authorized(request: Request, url: URL, token: string, peer = "127.0.0.1
   if (LOOPBACK.includes(peer) && LOOPBACK.includes(url.hostname) && !request.headers.get("x-forwarded-for")) return true
   if (request.headers.get("authorization") === `Bearer ${token}`) return true
   return (request.headers.get("cookie") ?? "").split(/;\s*/).includes(`inbox_token=${token}`)
+}
+
+// Sending and approving drafts require the user token or a same-origin local browser UI request,
+// so an MCP agent (which only holds mcpToken) cannot self-approve its own drafts.
+function authorizedUserAction(request: Request, url: URL, token: string, peer = "127.0.0.1") {
+  if (request.headers.get("authorization") === `Bearer ${token}`) return true
+  if ((request.headers.get("cookie") ?? "").split(/;\s*/).includes(`inbox_token=${token}`)) return true
+  return (
+    LOOPBACK.includes(peer) &&
+    LOOPBACK.includes(url.hostname) &&
+    !request.headers.get("x-forwarded-for") &&
+    request.headers.get("sec-fetch-site") === "same-origin"
+  )
 }
 
 // Loopback trust needs no credential, so block writes a foreign web page could fire at localhost.

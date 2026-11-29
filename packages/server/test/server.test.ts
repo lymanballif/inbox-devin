@@ -8,7 +8,7 @@ let base = ""
 
 beforeAll(async () => {
   await inbox.initialSync()
-  server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: createHandler(inbox, { token: "secret" }) })
+  server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: createHandler(inbox, { token: "secret", mcpToken: "mcp-secret" }) })
   base = `http://127.0.0.1:${server.port}`
 })
 
@@ -68,9 +68,22 @@ test("invalid actions are rejected", async () => {
   expect(response.status).toBe(400)
 })
 
-test("MCP lists and calls tools", async () => {
+test("MCP requires its own token and lists/calls tools", async () => {
+  const unauth = await fetch(`${base}/mcp`, { method: "POST", body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) })
+  expect(unauth.status).toBe(401)
+  const wrongToken = await fetch(`${base}/mcp`, {
+    method: "POST",
+    headers: { authorization: "Bearer secret" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+  })
+  expect(wrongToken.status).toBe(401)
+
   const rpc = (method: string, params?: object) =>
-    fetch(`${base}/mcp`, { method: "POST", body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) }).then((r) => r.json())
+    fetch(`${base}/mcp`, {
+      method: "POST",
+      headers: { authorization: "Bearer mcp-secret" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+    }).then((r) => r.json())
   const list = await rpc("tools/list")
   const names = list.result.tools.map((t: { name: string }) => t.name)
   expect(names).toContain("search_mail")
@@ -80,10 +93,11 @@ test("MCP lists and calls tools", async () => {
   expect(JSON.parse(call.result.content[0].text)[0].subject).toBe("Lunch?")
 })
 
-test("MCP draft_mail requires explicit approval before sending", async () => {
+test("MCP draft_mail cannot self-approve and requires user authorization", async () => {
   const sentBefore = inbox.list("sent").threads.length
   const call = await fetch(`${base}/mcp`, {
     method: "POST",
+    headers: { authorization: "Bearer mcp-secret" },
     body: JSON.stringify({
       jsonrpc: "2.0",
       id: 2,
@@ -95,10 +109,15 @@ test("MCP draft_mail requires explicit approval before sending", async () => {
   expect(payload.status).toBe("pending_approval")
   expect(inbox.list("sent").threads.length).toBe(sentBefore)
 
+  const approveUrl = `${base}/api/drafts/${encodeURIComponent(payload.draft.id)}/approve`
+  expect((await fetch(approveUrl, { method: "POST" })).status).toBe(401)
+  expect((await fetch(approveUrl, { method: "POST", headers: { authorization: "Bearer mcp-secret" } })).status).toBe(401)
+  expect(inbox.list("sent").threads.length).toBe(sentBefore)
+
   const drafts = await fetch(`${base}/api/drafts`).then((r) => r.json())
   expect(drafts.drafts.some((d: { id: string }) => d.id === payload.draft.id)).toBe(true)
 
-  const approve = await fetch(`${base}/api/drafts/${encodeURIComponent(payload.draft.id)}/approve`, { method: "POST" })
+  const approve = await fetch(approveUrl, { method: "POST", headers: { authorization: "Bearer secret" } })
   expect(approve.status).toBe(200)
   expect(inbox.list("sent").threads.length).toBe(sentBefore + 1)
 })
