@@ -179,7 +179,7 @@ const provider = gmailTokens && gmailClientId
   ? await (await import("../../core/src/gmail/provider.ts")).GmailProvider.create(home, gmailTokens, gmailClientId, gmailClientSecret)
   : new FakeProvider({ trickle: !!process.env.INBOX_DEMO_TRICKLE })
 if (gmailTokens && gmailClientId) console.log(`gmail provider active (${provider.account.email})`)
-const inbox = new Inbox(store, provider)
+const inbox = new Inbox(store, provider, join(home, "attachments"))
 const plugins = await PluginHost.load(join(home, "plugins"), inbox)
 plugins.plugins.push({ plugin: workflowsPlugin(inbox), file: "(built-in)" })
 inbox.plugins = plugins

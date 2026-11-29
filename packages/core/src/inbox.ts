@@ -1,3 +1,6 @@
+import { createHash } from "node:crypto"
+import { mkdirSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
 import type { Action, Draft, Message, PendingDraft, SyncStatus, Thread, ThreadDetail, View } from "@inbox/schema"
 import { applyAction } from "@inbox/schema"
 import { Bus } from "./bus.ts"
@@ -22,6 +25,7 @@ export class Inbox {
   constructor(
     readonly store: Store,
     provider: Provider | Map<string, Provider>,
+    readonly attachmentsDir?: string,
   ) {
     // Multi-account: providers keyed by account id; the first is the default for sends
     // and identity. Single-provider callers behave exactly as before ("default").
@@ -271,6 +275,17 @@ export class Inbox {
         : {}),
       date: now,
       unread: false,
+    }
+    // Locally-sent attachments never get provider-issued ids, so the download
+    // endpoint can't fetch them upstream — persist the content up front under the
+    // exact cache key the endpoint computes (sha256 of messageId/attachmentId).
+    const dir = this.attachmentsDir
+    if (draft.attachments?.length && dir) {
+      mkdirSync(dir, { recursive: true })
+      message.attachments?.forEach((att, i) => {
+        const key = createHash("sha256").update(`${message.id}/${att.id}`).digest("hex")
+        writeFileSync(join(dir, key), Buffer.from(draft.attachments![i]!.dataBase64, "base64"))
+      })
     }
     const thread: Thread = existing
       ? { ...existing, messageCount: existing.messageCount + 1, lastDate: now, snippet: message.snippet, sent: true, ...(draft.attachments?.length ? { hasAttachment: true } : {}) }
