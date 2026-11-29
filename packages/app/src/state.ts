@@ -536,12 +536,12 @@ export function removeAttachment(index: number) {
 }
 
 export async function loadSignature() {
-  state.signature = (await client.signature().catch(() => ({ signature: "" }))).signature
+  setState("signature", (await client.signature().catch(() => ({ signature: "" }))).signature)
 }
 
 export async function saveSignature(signature: string) {
   await client.saveSignature(signature)
-  state.signature = signature
+  setState("signature", signature)
   setOverlay(null)
   showToast("Signature saved")
 }
