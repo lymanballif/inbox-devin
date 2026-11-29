@@ -80,7 +80,8 @@ async function resync() {
     setState({ drafts: pending.drafts, threads: result.threads, counts: result.counts })
     if (state.cursor >= result.threads.length) setState("cursor", Math.max(0, result.threads.length - 1))
   })
-  if (state.openId) void client.thread(state.openId).then((detail) => detail && setState("details", state.openId!, detail))
+  const openId = state.openId
+  if (openId) void client.thread(openId).then((detail) => detail && setState("details", openId, detail))
 }
 
 export async function loadView(view: View) {
