@@ -29,7 +29,7 @@ export function createHandler(inbox: Inbox, options: ServerOptions) {
       if (!LOOPBACK.includes(peer) && url.protocol !== "https:") return json({ error: "LAN access requires HTTPS" }, 403)
       const isSendOrApprove =
         request.method === "POST" &&
-        (url.pathname === "/api/send" || (url.pathname.startsWith("/api/drafts/") && url.pathname.endsWith("/approve")))
+        (url.pathname === "/api/send" || (url.pathname.startsWith("/api/drafts/") && (url.pathname.endsWith("/approve") || url.pathname.endsWith("/send-edited"))))
       if (isSendOrApprove ? !authorizedUserAction(request, url, options.token, peer) : !authorized(request, url, options.token, peer))
         return json({ error: "unauthorized" }, 401)
       if (crossSite(request)) return json({ error: "cross-origin request rejected" }, 403)
@@ -65,6 +65,11 @@ async function route(inbox: Inbox, request: Request, url: URL, pairingUrl?: stri
   if (method === "POST" && path.startsWith("/api/drafts/") && path.endsWith("/approve")) {
     const id = decodeURIComponent(path.slice("/api/drafts/".length, -"/approve".length))
     const result = inbox.approveDraft(id)
+    return result ? json(result) : json({ error: "draft not found" }, 404)
+  }
+  if (method === "POST" && path.startsWith("/api/drafts/") && path.endsWith("/send-edited")) {
+    const id = decodeURIComponent(path.slice("/api/drafts/".length, -"/send-edited".length))
+    const result = inbox.sendEditedDraft(id, parseDraft(await request.json()))
     return result ? json(result) : json({ error: "draft not found" }, 404)
   }
   if (method === "DELETE" && path.startsWith("/api/drafts/")) {

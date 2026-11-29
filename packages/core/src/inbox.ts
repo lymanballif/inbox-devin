@@ -164,6 +164,18 @@ export class Inbox {
     return result
   }
 
+  // Send caller-edited content for a pending draft in one transaction: the draft is
+  // consumed atomically with the send, so another window approving or discarding it
+  // first makes this fail instead of silently double-sending.
+  sendEditedDraft(id: string, edited: Draft) {
+    if (!this.store.getDraft(id)) return null
+    const result = this.send(edited, () => {
+      if (!this.store.deleteDraft(id)) throw new Error("draft already handled")
+    })
+    this.bus.publish({ type: "draft.removed", id })
+    return result
+  }
+
   discardDraft(id: string) {
     if (!this.store.deleteDraft(id)) return false
     this.bus.publish({ type: "draft.removed", id })

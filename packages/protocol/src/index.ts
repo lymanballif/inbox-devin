@@ -10,6 +10,7 @@ export type Api = {
   "POST /api/send": { body: Draft; response: { thread: Thread } }
   "GET /api/drafts": { response: { drafts: PendingDraft[] } }
   "POST /api/drafts": { body: Draft; response: { draft: PendingDraft } }
+  "POST /api/drafts/:id/send-edited": { body: Draft; response: { thread: Thread } }
   "POST /api/drafts/:id/approve": { response: { thread: Thread } }
   "DELETE /api/drafts/:id": { response: { ok: true } }
   "GET /api/search": { query: { q: string; limit?: number }; response: { threads: Thread[] } }

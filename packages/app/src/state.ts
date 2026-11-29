@@ -338,12 +338,11 @@ export async function sendCompose() {
   const draft: Draft = { threadId: compose.threadId, to: split(compose.to).map((email) => ({ name: "", email })), cc: split(compose.cc).map((email) => ({ name: "", email })), subject: compose.subject, body: compose.body }
   if (!draft.to.length) return showToast("Add a recipient")
   setState("compose", null)
-  await client.send(draft).then(
-    () => {
-      // Sending an edited pending draft consumes it.
-      if (compose.draftId) void client.discardDraft(compose.draftId).catch(() => {})
-      showToast("Sent")
-    },
+  // An edited pending draft is consumed atomically with the send; if another window
+  // already approved or discarded it, the send fails and the composer comes back.
+  const request = compose.draftId ? client.sendEditedDraft(compose.draftId, draft) : client.send(draft)
+  await request.then(
+    () => showToast("Sent"),
     (error: Error) => {
       setState("compose", compose)
       showToast(`Send failed: ${error.message}`)

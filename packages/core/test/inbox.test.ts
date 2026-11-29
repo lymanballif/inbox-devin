@@ -262,3 +262,15 @@ test("event log records thread updates in order", async () => {
   expect(JSON.parse(entries.at(-1)!.payload).thread.id).toBe(id)
   expect(entries.map((e) => e.id)).toEqual([...entries.map((e) => e.id)].sort((a, b) => a - b))
 })
+
+test("sendEditedDraft consumes the draft atomically and 404s once handled", async () => {
+  const { inbox } = await setup()
+  const draft = inbox.saveDraft({ threadId: null, to: [{ name: "", email: "a@b.c" }], cc: [], subject: "Hi", body: "original" }, "agent")
+  const edited = { threadId: null, to: [{ name: "", email: "a@b.c" }], cc: [], subject: "Hi", body: "edited body" }
+  const result = inbox.sendEditedDraft(draft.id, edited)!
+  expect(result).not.toBeNull()
+  expect(inbox.drafts().find((d) => d.id === draft.id)).toBeUndefined()
+  expect(inbox.thread(result.thread.id)!.messages.at(-1)!.body).toBe("edited body")
+  // a second window racing to send the same draft now fails instead of double-sending
+  expect(inbox.sendEditedDraft(draft.id, edited)).toBeNull()
+})

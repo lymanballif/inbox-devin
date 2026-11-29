@@ -25,6 +25,7 @@ export function createClient(base = "") {
     undo: (undoId: string) => post<Response<"POST /api/undo">>("/api/undo", { undoId }),
     send: (draft: Draft) => post<Response<"POST /api/send">>("/api/send", draft),
     drafts: () => request<Response<"GET /api/drafts">>("/api/drafts"),
+    sendEditedDraft: (id: string, draft: Draft) => post<Response<"POST /api/drafts/:id/send-edited">>(`/api/drafts/${encodeURIComponent(id)}/send-edited`, draft),
     approveDraft: (id: string) => post<Response<"POST /api/drafts/:id/approve">>(`/api/drafts/${encodeURIComponent(id)}/approve`, {}),
     discardDraft: (id: string) => request<Response<"DELETE /api/drafts/:id">>(`/api/drafts/${encodeURIComponent(id)}`, { method: "DELETE" }),
     search: (q: string) => request<Response<"GET /api/search">>(`/api/search?q=${encodeURIComponent(q)}`),
