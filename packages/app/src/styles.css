@@ -142,3 +142,9 @@ kbd { font: 11px ui-monospace, monospace; padding: 1px 5px; border: 1px solid va
 .attachment-chip { padding: 4px 10px; border: 1px solid var(--border, #333); border-radius: 12px; font-size: 12px; text-decoration: none; color: inherit; }
 .attachment-chip span { color: var(--muted, #888); margin-left: 4px; }
 .load-images { margin-bottom: 6px; font-size: 12px; }
+
+@media (max-width: 719px) {
+  .side, .sidebar { display: none; }
+  .compose { right: 8px; left: 8px; bottom: 8px; width: auto; }
+  .row { touch-action: pan-y; }
+}

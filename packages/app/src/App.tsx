@@ -202,6 +202,46 @@ function List() {
   )
 }
 
+// Touch swipe for phone clients: right swipe dones the conversation, left snoozes
+// until tomorrow — the same verbs as e/h on desktop, fired when the row travels far
+// enough that the intent is unambiguous.
+function swipeGestures(el: HTMLElement, thread: () => Thread) {
+  let startX = 0
+  let startY = 0
+  let tracking = false
+  el.addEventListener("touchstart", (e) => {
+    const touch = e.touches[0]!
+    startX = touch.clientX
+    startY = touch.clientY
+    tracking = true
+  }, { passive: true })
+  el.addEventListener("touchmove", (e) => {
+    if (!tracking) return
+    const touch = e.touches[0]!
+    const dx = touch.clientX - startX
+    const dy = touch.clientY - startY
+    if (Math.abs(dy) > Math.abs(dx)) return tracking = false
+    el.style.transform = `translateX(${dx * 0.6}px)`
+    el.style.background = dx > 60 ? "#15321f" : dx < -60 ? "#2d2413" : ""
+  }, { passive: true })
+  el.addEventListener("touchend", (e) => {
+    if (!tracking) return
+    tracking = false
+    const dx = e.changedTouches[0]!.clientX - startX
+    el.style.transform = ""
+    el.style.background = ""
+    if (Math.abs(dx) < 80) return
+    s.setCursorByThread(thread().id)
+    if (dx > 0) void s.act("done")
+    else {
+      const tomorrow = new Date()
+      tomorrow.setDate(tomorrow.getDate() + 1)
+      tomorrow.setHours(8, 0, 0, 0)
+      void s.act("snooze", { until: tomorrow.getTime() })
+    }
+  })
+}
+
 function Row(props: { thread: Thread; index: number; top: number }) {
   const t = () => props.thread
   const names = () => {
@@ -218,6 +258,7 @@ function Row(props: { thread: Thread; index: number; top: number }) {
       style={{ top: `${props.top}px` }}
       onMouseMove={(e) => (e.movementX !== 0 || e.movementY !== 0) && s.state.cursor !== props.index && s.setCursor(props.index)}
       onClick={() => s.open(props.index)}
+      ref={(el) => swipeGestures(el, t)}
     >
       <span class="dot" />
       <span class="from">

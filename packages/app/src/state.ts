@@ -131,6 +131,11 @@ export function move(delta: number, extend = false) {
   if (state.openId) markReadOnOpen()
 }
 
+export function setCursorByThread(id: string) {
+  const index = visible().findIndex((t) => t.id === id)
+  if (index >= 0) setState("cursor", index)
+}
+
 export function setCursor(index: number) {
   setState("cursor", index)
   prefetchAround()
