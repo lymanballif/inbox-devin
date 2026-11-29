@@ -1,4 +1,4 @@
-import type { Action, AgentActivity, Briefing, Draft, Event, PendingDraft, SplitRule, SyncStatus, Thread, ThreadDetail, View } from "@inbox/schema"
+import type { Action, AgentActivity, Briefing, Draft, Event, PendingDraft, Snippet, SplitRule, SyncStatus, Thread, ThreadDetail, View } from "@inbox/schema"
 
 export const DEFAULT_PORT = 4317
 
@@ -23,6 +23,14 @@ export type Api = {
   "GET /api/agent/activity": { response: { activity: AgentActivity[] } }
   "POST /api/threads/:id/unsubscribe": { response: { kind: string; url?: string; done?: boolean; draftId?: string } }
   "POST /api/rules/split": { body: { email: string; important: boolean }; response: { rule: SplitRule; reclassified: number } }
+  "GET /api/contacts": { query: { q: string }; response: { contacts: { email: string; name: string }[] } }
+  "GET /api/contacts/:email/threads": { response: { threads: Thread[] } }
+  "GET /api/snippets": { response: { snippets: Snippet[] } }
+  "POST /api/snippets": { body: { shortcut: string; title: string; subject: string; body: string }; response: { snippet: Snippet } }
+  "DELETE /api/snippets/:id": { response: { ok: true } }
+  "GET /api/scheduled": { response: { scheduled: { id: string; draft: Draft; sendAt: number }[] } }
+  "POST /api/scheduled": { body: { draft: Draft; sendAt: number }; response: { id: string; sendAt: number } }
+  "DELETE /api/scheduled/:id": { response: { ok: true } }
 }
 
 export type EventStreamMessage = Event

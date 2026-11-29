@@ -77,6 +77,33 @@ async function route(inbox: Inbox, request: Request, url: URL, pairingUrl?: stri
     const id = decodeURIComponent(path.slice("/api/drafts/".length))
     return inbox.discardDraft(id) ? json({ ok: true }) : json({ error: "draft not found" }, 404)
   }
+  if (method === "GET" && path === "/api/contacts") return json({ contacts: inbox.store.searchContacts(url.searchParams.get("q") ?? "") })
+  if (method === "GET" && path.startsWith("/api/contacts/") && path.endsWith("/threads")) {
+    const email = decodeURIComponent(path.slice("/api/contacts/".length, -"/threads".length))
+    return json({ threads: inbox.store.threadsWithContact(email) })
+  }
+  if (method === "GET" && path === "/api/snippets") return json({ snippets: inbox.store.snippets() })
+  if (method === "POST" && path === "/api/snippets") {
+    const body = (await request.json()) as { shortcut?: string; title?: string; subject?: string; body?: string }
+    if (!body.shortcut || typeof body.body !== "string") throw new HttpError(400, "shortcut and body required")
+    const snippet = { id: `snip-${crypto.randomUUID()}`, shortcut: body.shortcut, title: body.title ?? body.shortcut, subject: body.subject ?? "", body: body.body, updatedAt: Date.now() }
+    inbox.store.putSnippet(snippet)
+    return json({ snippet })
+  }
+  if (method === "DELETE" && path.startsWith("/api/snippets/")) {
+    const id = decodeURIComponent(path.slice("/api/snippets/".length))
+    return inbox.store.deleteSnippet(id) ? json({ ok: true }) : json({ error: "not found" }, 404)
+  }
+  if (method === "GET" && path === "/api/scheduled") return json({ scheduled: inbox.listScheduledSends() })
+  if (method === "POST" && path === "/api/scheduled") {
+    const body = (await request.json()) as { draft?: unknown; sendAt?: number }
+    if (typeof body.sendAt !== "number") throw new HttpError(400, "sendAt required")
+    return json(inbox.scheduleSend(parseDraft(body.draft), body.sendAt))
+  }
+  if (method === "DELETE" && path.startsWith("/api/scheduled/")) {
+    const id = decodeURIComponent(path.slice("/api/scheduled/".length))
+    return inbox.cancelScheduledSend(id) ? json({ ok: true }) : json({ error: "not found" }, 404)
+  }
   if (method === "GET" && path === "/api/search")
     return json({ threads: inbox.search(url.searchParams.get("q") ?? "", Number(url.searchParams.get("limit") ?? 100)) })
   if (method === "GET" && path === "/api/status") return json({ account: inbox.account(), sync: inbox.syncStatus() })

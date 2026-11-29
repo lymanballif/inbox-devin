@@ -61,7 +61,7 @@ export const actionTypes = [
 ] as const
 export type ActionType = (typeof actionTypes)[number]
 
-export type Action = { type: ActionType; threadIds: string[]; label?: string; until?: number }
+export type Action = { type: ActionType; threadIds: string[]; label?: string; until?: number; mode?: "always" | "if_no_reply" }
 
 export type DraftAttachment = { filename: string; mimeType: string; dataBase64: string }
 
@@ -122,7 +122,7 @@ export function applyAction(thread: Thread, action: Action): Thread {
     case "unlabel":
       return { ...thread, labels: thread.labels.filter((l) => l !== action.label) }
     case "snooze":
-      return { ...thread, snoozedUntil: action.until!, done: false }
+      return { ...thread, snoozedUntil: action.until!, snoozeMode: action.mode ?? "always", done: false }
   }
 }
 
@@ -141,6 +141,7 @@ export function parseAction(input: unknown): Action {
     threadIds: value.threadIds,
     label: typeof value.label === "string" ? value.label : undefined,
     until: typeof value.until === "number" ? value.until : undefined,
+    mode: value.mode === "if_no_reply" ? "if_no_reply" : undefined,
   }
 }
 

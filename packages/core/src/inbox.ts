@@ -36,9 +36,11 @@ export class Inbox {
     if (!this.store.meta("synced")) await this.initialSync()
     // Catch up reminders that came due while the server was off or asleep.
     this.wakeSnoozed()
+    void this.sendScheduled()
     this.timers.push(setInterval(() => void this.flush(), options.flushMs ?? 1000))
     this.timers.push(setInterval(() => void this.poll(), options.pollMs ?? 15_000))
     this.timers.push(setInterval(() => this.wakeSnoozed(), options.snoozeMs ?? 30_000))
+    this.timers.push(setInterval(() => void this.sendScheduled(), options.snoozeMs ?? 30_000))
   }
 
   // Clear reminders that came due and re-announce them, so clients show them regardless of their own clock.
@@ -182,6 +184,34 @@ export class Inbox {
     return true
   }
 
+  scheduleSend(draft: Draft, sendAt: number) {
+    const id = `sched-${crypto.randomUUID()}`
+    this.store.scheduleSend(id, JSON.stringify(draft), sendAt)
+    return { id, sendAt }
+  }
+
+  cancelScheduledSend(id: string) {
+    return this.store.deleteScheduledSend(id)
+  }
+
+  listScheduledSends() {
+    return this.store.listScheduledSends()
+  }
+
+  // Sends due scheduled drafts; the row is deleted in the same transaction as the send,
+  // so a crash mid-send can at worst re-queue (same as the outbox), never double-delete.
+  async sendScheduled(now = Date.now()) {
+    for (const due of this.store.dueScheduledSends(now)) {
+      try {
+        this.send(JSON.parse(due.draft_json) as Draft, () => {
+          if (!this.store.deleteScheduledSend(due.id)) throw new Error("scheduled send already handled")
+        })
+      } catch (error) {
+        console.warn("scheduled send failed:", error instanceof Error ? error.message : error)
+      }
+    }
+  }
+
   send(draft: Draft, inTx?: () => void) {
     const now = Date.now()
     const existing = draft.threadId ? this.store.getThread(draft.threadId) : null
@@ -271,11 +301,32 @@ export class Inbox {
           return verdict === undefined || verdict === thread.important ? thread : { ...thread, important: verdict }
         })
       : threads
+    // "Remind me if no reply": a fresh incoming message from anyone else on the thread
+    // means the reply arrived, so the pending reminder cancels automatically.
+    const selfEmail = this.provider.account.email.toLowerCase()
+    const replied = new Set(
+      fresh.filter((m) => m.from.email.toLowerCase() !== selfEmail).map((m) => m.threadId),
+    )
+    const cancel = (thread: Thread) =>
+      replied.has(thread.id) && thread.snoozeMode === "if_no_reply" && thread.snoozedUntil !== null
+        ? { ...thread, snoozedUntil: null }
+        : thread
+    const merged = classified.map(cancel)
+    // Replies can arrive without a thread object in the batch (incremental sync);
+    // cancellation must apply to the stored thread regardless.
+    for (const threadId of replied) {
+      if (merged.some((t) => t.id === threadId)) continue
+      const existing = this.store.getThread(threadId)
+      if (existing) {
+        const cancelled = cancel(existing)
+        if (cancelled !== existing) merged.push(cancelled)
+      }
+    }
     this.store.transaction(() => {
-      classified.forEach((thread) => this.store.putThread(thread))
+      merged.forEach((thread) => this.store.putThread(thread))
       messages.forEach((message) => this.store.putMessage(message))
     })
-    classified.forEach((thread) => this.bus.publish({ type: "thread.updated", thread }))
+    merged.forEach((thread) => this.bus.publish({ type: "thread.updated", thread }))
     if (fresh.length && this.plugins) void this.plugins.notifyReceived(fresh)
   }
 

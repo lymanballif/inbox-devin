@@ -274,3 +274,54 @@ test("sendEditedDraft consumes the draft atomically and 404s once handled", asyn
   // a second window racing to send the same draft now fails instead of double-sending
   expect(inbox.sendEditedDraft(draft.id, edited)).toBeNull()
 })
+
+test("if_no_reply snooze cancels when a reply arrives", async () => {
+  const { inbox } = await setup()
+  const thread = inbox.list("important").threads[0]!
+  inbox.act({ type: "snooze", threadIds: [thread.id], until: Date.now() + 3_600_000, mode: "if_no_reply" })
+  expect(inbox.thread(thread.id)!.snoozeMode).toBe("if_no_reply")
+  expect(inbox.thread(thread.id)!.snoozedUntil).not.toBeNull()
+  // a reply from the other party cancels the reminder
+  const reply = inbox.thread(thread.id)!.messages[0]!
+  ;(inbox as never as { ingest: (t: never[], m: never[]) => void }).ingest([], [
+    { ...reply, id: `m-reply-${crypto.randomUUID()}`, from: { name: "Them", email: "them@example.com" }, date: Date.now() },
+  ])
+  expect(inbox.thread(thread.id)!.snoozedUntil).toBeNull()
+})
+
+test("if_no_reply snooze survives the user's own messages", async () => {
+  const { inbox } = await setup()
+  const thread = inbox.list("important").threads[0]!
+  inbox.act({ type: "snooze", threadIds: [thread.id], until: Date.now() + 3_600_000, mode: "if_no_reply" })
+  const own = inbox.thread(thread.id)!.messages[0]!
+  ;(inbox as never as { ingest: (t: never[], m: never[]) => void }).ingest([], [
+    { ...own, id: `m-own-${crypto.randomUUID()}`, from: inbox.account(), date: Date.now() },
+  ])
+  expect(inbox.thread(thread.id)!.snoozedUntil).not.toBeNull()
+})
+
+test("scheduled sends go out when due and are consumed atomically", async () => {
+  const { inbox } = await setup()
+  const draft = { threadId: null, to: [{ name: "", email: "later@example.com" }], cc: [], subject: "Later", body: "send me later" }
+  const future = inbox.scheduleSend(draft, Date.now() + 3_600_000)
+  await inbox.sendScheduled()
+  expect(inbox.list("sent").threads.some((t) => t.subject === "Later")).toBe(false)
+  const due = inbox.scheduleSend(draft, Date.now() - 1000)
+  await inbox.sendScheduled()
+  expect(inbox.list("sent").threads.some((t) => t.subject === "Later")).toBe(true)
+  expect(inbox.listScheduledSends().some((s) => s.id === due.id)).toBe(false)
+  expect(inbox.listScheduledSends().some((s) => s.id === future.id)).toBe(true)
+  // a second pass does not double-send
+  const sentCount = inbox.list("sent").threads.filter((t) => t.subject === "Later").length
+  await inbox.sendScheduled()
+  expect(inbox.list("sent").threads.filter((t) => t.subject === "Later").length).toBe(sentCount)
+})
+
+test("contacts are built from ingested mail and ranked by frequency", async () => {
+  const { inbox } = await setup()
+  const contacts = inbox.store.searchContacts("")
+  expect(contacts.length).toBeGreaterThan(0)
+  const first = inbox.list("important").threads[0]!.participants[0]!
+  const hits = inbox.store.searchContacts(first.email.slice(0, 4))
+  expect(hits.some((c) => c.email === first.email.toLowerCase())).toBe(true)
+})
