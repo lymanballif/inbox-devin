@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto"
-import { mkdirSync, writeFileSync } from "node:fs"
+import { mkdirSync, renameSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import type { Action, Draft, Message, PendingDraft, SyncStatus, Thread, ThreadDetail, View } from "@inbox/schema"
 import { applyAction } from "@inbox/schema"
@@ -289,7 +289,11 @@ export class Inbox {
         mkdirSync(dir, { recursive: true, mode: 0o700 })
         message.attachments?.forEach((att, i) => {
           const key = createHash("sha256").update(`${message.id}/${att.id}`).digest("hex")
-          writeFileSync(join(dir, key), Buffer.from(draft.attachments![i]!.dataBase64, "base64"), { mode: 0o600 })
+          // Write-then-rename: a partial write (disk full, crash) never becomes a
+          // cache entry the endpoint would serve as a corrupt download.
+          const tmp = join(dir, `${key}.tmp-${process.pid}`)
+          writeFileSync(tmp, Buffer.from(draft.attachments![i]!.dataBase64, "base64"), { mode: 0o600 })
+          renameSync(tmp, join(dir, key))
         })
       } catch (error) {
         console.warn("attachment cache write failed:", error instanceof Error ? error.message : error)
