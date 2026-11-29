@@ -48,12 +48,20 @@ async function maybeAutoDraft(message: Message, inbox: Inbox) {
     // Style samples must be the user's own writing — the newest message in a Sent
     // thread can be someone else's unread reply.
     const selfEmail = inbox.account().email.toLowerCase()
-    const tone = inbox
-      .list("sent", 5)
-      .threads.slice(0, 3)
-      .flatMap((t) => inbox.thread(t.id)?.messages.filter((m) => m.from.email.toLowerCase() === selfEmail).at(-1)?.body.slice(0, 300) ?? [])
-      .filter(Boolean)
-      .join("\n---\n")
+    const sampleBodies = (selfOnly: boolean) =>
+      inbox
+        .list("sent", 5)
+        .threads.slice(0, 3)
+        .flatMap((t) => {
+          const messages = inbox.thread(t.id)?.messages ?? []
+          const candidates = selfOnly ? messages.filter((m) => m.from.email.toLowerCase() === selfEmail) : messages
+          return candidates.at(-1)?.body.slice(0, 300) ?? []
+        })
+        .filter(Boolean)
+    // Gmail aliases send From a different address than the account identity; when every
+    // sample is alias-sent the strict filter yields nothing, so fall back to the latest
+    // sent messages rather than drafting with no sense of the user's voice at all.
+    const tone = sampleBodies(true).join("\n---\n") || sampleBodies(false).join("\n---\n")
     const transcript = detail.messages
       .slice(-4)
       .map((m) => `${m.from.name || m.from.email}: ${m.body.slice(0, 600)}`)
