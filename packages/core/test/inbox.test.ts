@@ -28,13 +28,13 @@ test("done applies locally, emits, queues outbox, and replays to provider", asyn
   expect(inbox.list("done").threads.some((t) => t.id === id)).toBe(true)
   expect(events).toContain("thread.updated")
   await inbox.flush()
-  expect(provider.applied).toEqual([{ type: "done", threadIds: [id] }])
+  expect(provider.applied).toEqual([{ type: "done", threadIds: [id], accountId: "default" }])
   expect(inbox.syncStatus().pending).toBe(0)
 
   inbox.revert(result.undoId)
   expect(inbox.list("important").threads.some((t) => t.id === id)).toBe(true)
   await inbox.flush()
-  expect(provider.applied.at(-1)).toEqual({ type: "undone", threadIds: [id] })
+  expect(provider.applied.at(-1)).toEqual({ type: "undone", threadIds: [id], accountId: "default" })
 })
 
 test("offline provider keeps actions queued", async () => {

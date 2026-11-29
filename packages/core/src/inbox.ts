@@ -16,10 +16,17 @@ export class Inbox {
   private flushing: Promise<void> | null = null
   private options: { undoSendMs?: number } = {}
 
+  readonly providers: Map<string, Provider>
+  readonly provider: Provider
+
   constructor(
     readonly store: Store,
-    readonly provider: Provider,
+    provider: Provider | Map<string, Provider>,
   ) {
+    // Multi-account: providers keyed by account id; the first is the default for sends
+    // and identity. Single-provider callers behave exactly as before ("default").
+    this.providers = provider instanceof Map ? provider : new Map([["default", provider]])
+    this.provider = this.providers.values().next().value!
     // Append-only ordered log of everything on the bus — the replication source for a second machine later.
     // Best effort: publish runs after the mutation commits, so a logging failure must not
     // propagate back into the API and make a committed action look failed (a retry would duplicate it).
@@ -62,17 +69,20 @@ export class Inbox {
 
   async initialSync() {
     this.setStatus({ state: "syncing" })
-    for await (const batch of this.provider.initialSync()) this.ingest(batch.threads, batch.messages)
+    for (const [accountId, provider] of this.providers)
+      for await (const batch of provider.initialSync()) this.ingest(batch.threads, batch.messages, accountId)
     this.store.setMeta("synced", String(Date.now()))
     this.setStatus({ state: "idle" })
   }
 
   async poll() {
-    const batch = await this.provider.poll().catch((error: Error) => {
-      this.setStatus({ state: "offline", message: error.message })
-      return null
-    })
-    if (batch) this.ingest(batch.threads, batch.messages)
+    for (const [accountId, provider] of this.providers) {
+      const batch = await provider.poll().catch((error: Error) => {
+        this.setStatus({ state: "offline", message: error.message })
+        return null
+      })
+      if (batch) this.ingest(batch.threads, batch.messages, accountId)
+    }
   }
 
   account() {
@@ -107,7 +117,7 @@ export class Inbox {
       after.forEach((thread) => this.store.putThread(thread))
       if (action.type === "read" || action.type === "unread")
         after.forEach((thread) => this.store.markMessagesRead(thread.id, action.type === "unread"))
-      this.store.enqueue("action", action)
+      this.store.enqueue("action", { ...action, accountId: before[0]?.accountId ?? "default" })
     })
     after.forEach((thread) => this.bus.publish({ type: "thread.updated", thread }))
     const undoId = crypto.randomUUID()
@@ -135,7 +145,7 @@ export class Inbox {
         r.inverse.forEach((action) => {
           if (action.type === "unread" && entry.unreadIds.length) this.store.markMessagesUnread(entry.unreadIds)
           else if (action.type === "read" || action.type === "unread") this.store.markMessagesRead(r.thread.id, action.type === "unread")
-          this.store.enqueue("action", action)
+          this.store.enqueue("action", { ...action, accountId: before[0]?.accountId ?? "default" })
         })
       }),
     )
@@ -232,11 +242,12 @@ export class Inbox {
     }
     const now = Date.now()
     const existing = draft.threadId ? this.store.getThread(draft.threadId) : null
+    const accountProvider = (existing?.accountId && this.providers.get(existing.accountId)) || this.provider
     const threadId = existing?.id ?? `local-${crypto.randomUUID()}`
     const message: Message = {
       id: `local-${crypto.randomUUID()}`,
       threadId,
-      from: this.provider.account,
+      from: accountProvider.account,
       to: draft.to,
       cc: draft.cc,
       subject: draft.subject,
@@ -251,7 +262,7 @@ export class Inbox {
           id: threadId,
           subject: draft.subject,
           snippet: message.snippet,
-          participants: [this.provider.account, ...draft.to, ...draft.cc],
+          participants: [accountProvider.account, ...draft.to, ...draft.cc],
           messageCount: 1,
           lastDate: now,
           unread: false,
@@ -268,7 +279,7 @@ export class Inbox {
       inTx?.()
       this.store.putThread(thread)
       this.store.putMessage(message)
-      this.store.enqueue("send", { ...draft, threadId: existing?.id ?? null })
+      this.store.enqueue("send", { ...draft, threadId: existing?.id ?? null, accountId: existing?.accountId ?? "default" })
     })
     this.bus.publish({ type: "thread.updated", thread })
     this.publishStatus()
@@ -288,9 +299,11 @@ export class Inbox {
     if (!items.length) return
     let blocked = false
     for (const item of items) {
+      const payload = JSON.parse(item.payload)
+      const route = (payload.accountId && this.providers.get(payload.accountId)) || this.provider
       const ok = await (item.kind === "send"
-        ? this.provider.send(JSON.parse(item.payload))
-        : this.provider.apply(JSON.parse(item.payload))
+        ? route.send(payload)
+        : route.apply(payload)
       ).then(
         () => true,
         (error: Error) => {
@@ -309,7 +322,13 @@ export class Inbox {
     return this.drain()
   }
 
-  private ingest(threads: Thread[], messages: Message[]) {
+  private ingest(threads: Thread[], messages: Message[], accountId = "default") {
+    // Multi-account providers can mint colliding ids (two Gmail accounts both have a
+    // thread "18f…"), so non-default accounts are namespaced. Idempotent: poll re-ingests
+    // must not double-prefix. The default account stays bare for single-install simplicity.
+    const ns = (id: string) => (accountId === "default" || id.startsWith(`${accountId}:`) ? id : `${accountId}:${id}`)
+    threads = threads.map((thread) => ({ ...thread, accountId, id: ns(thread.id) }))
+    messages = messages.map((message) => ({ ...message, accountId, id: ns(message.id), threadId: ns(message.threadId) }))
     // Only notify plugins about messages we haven't stored before.
     const fresh = messages.filter((message) => !this.store.hasMessage(message.id))
     const classified = this.plugins
