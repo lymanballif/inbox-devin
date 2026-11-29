@@ -27,6 +27,25 @@ test("rejects non-loopback hosts without a token", async () => {
   expect(ok.status).toBe(200)
 })
 
+test("LAN peers spoofing a localhost Host header still need a token", async () => {
+  const handler = createHandler(inbox, { token: "secret" })
+  const lan = { requestIP: () => ({ address: "192.168.1.9" }) }
+  expect((await handler(new Request("http://localhost:4317/api/threads"), lan)).status).toBe(401)
+  const paired = new Request("http://localhost:4317/api/threads", { headers: { authorization: "Bearer secret" } })
+  expect((await handler(paired, lan)).status).toBe(200)
+})
+
+test("rejects cross-origin writes", async () => {
+  const id = inbox.list("important").threads[0]!.id
+  const response = await fetch(`${base}/api/actions`, {
+    method: "POST",
+    headers: { origin: "https://evil.example", "content-type": "text/plain" },
+    body: JSON.stringify({ type: "trash", threadIds: [id] }),
+  })
+  expect(response.status).toBe(403)
+  expect(inbox.thread(id)!.trashed).toBe(false)
+})
+
 test("actions stream over SSE", async () => {
   const controller = new AbortController()
   const response = await fetch(`${base}/api/events`, { signal: controller.signal })

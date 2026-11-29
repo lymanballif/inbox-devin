@@ -8,11 +8,12 @@ import { ask, HttpError, mcp } from "./agent.ts"
 export type ServerOptions = { token: string; staticDir?: string }
 
 export function createHandler(inbox: Inbox, options: ServerOptions) {
-  return async (request: Request) => {
+  return async (request: Request, server?: Peer) => {
     const url = new URL(request.url)
     if (url.pathname === "/pair") return pair(url, options.token)
     if (url.pathname.startsWith("/api/") || url.pathname === MCP_PATH) {
-      if (!authorized(request, url, options.token)) return json({ error: "unauthorized" }, 401)
+      if (!authorized(request, url, options.token, server?.requestIP(request)?.address)) return json({ error: "unauthorized" }, 401)
+      if (crossSite(request)) return json({ error: "cross-origin request rejected" }, 403)
       return route(inbox, request, url).catch((error: Error) =>
         json({ error: error.message }, error instanceof HttpError ? error.status : 400),
       )
@@ -74,13 +75,24 @@ function events(inbox: Inbox, request: Request) {
   })
 }
 
-// Loopback requests addressed to localhost are trusted (the Host check blocks DNS rebinding);
-// anything else (phone on the LAN) needs the pairing token as a bearer header or cookie.
-function authorized(request: Request, url: URL, token: string) {
-  const host = url.hostname
-  if ((host === "127.0.0.1" || host === "localhost" || host === "[::1]") && !request.headers.get("x-forwarded-for")) return true
+type Peer = { requestIP(request: Request): { address: string } | null }
+
+const LOOPBACK = ["127.0.0.1", "::1", "::ffff:127.0.0.1", "localhost", "[::1]"]
+
+// Requests from a loopback peer addressed to localhost are trusted (the Host check blocks DNS
+// rebinding); anything else (phone on the LAN) needs the pairing token as a bearer header or cookie.
+function authorized(request: Request, url: URL, token: string, peer = "127.0.0.1") {
+  if (LOOPBACK.includes(peer) && LOOPBACK.includes(url.hostname) && !request.headers.get("x-forwarded-for")) return true
   if (request.headers.get("authorization") === `Bearer ${token}`) return true
   return (request.headers.get("cookie") ?? "").split(/;\s*/).includes(`inbox_token=${token}`)
+}
+
+// Loopback trust needs no credential, so block writes a foreign web page could fire at localhost.
+function crossSite(request: Request) {
+  if (request.method === "GET") return false
+  if (request.headers.get("sec-fetch-site") === "cross-site") return true
+  const origin = request.headers.get("origin")
+  return origin !== null && URL.canParse(origin) && new URL(origin).host !== request.headers.get("host")
 }
 
 function pair(url: URL, token: string) {
