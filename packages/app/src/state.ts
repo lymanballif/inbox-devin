@@ -194,14 +194,18 @@ const verbs: Partial<Record<ActionType, string>> = {
   snooze: "Reminder set",
 }
 
-export async function act(type: ActionType, options: { silent?: boolean; ids?: string[]; label?: string; until?: number } = {}) {
+export async function act(type: ActionType, options: { silent?: boolean; ids?: string[]; label?: string; until?: number; mode?: "always" | "if_no_reply" } = {}) {
   const ids = options.ids ?? targets()
   if (!ids.length) return
-  const action: Action = { type, threadIds: ids, label: options.label, until: options.until }
+  const action: Action = { type, threadIds: ids, label: options.label, until: options.until, mode: options.mode }
   const wasOpen = state.openId
+  const wasVisible = wasOpen !== null && visible().some((t) => t.id === wasOpen)
   applyLocal(ids.flatMap((id) => findThread(id) ?? []).map((t) => applyAction(t, action)))
   setState("selected", [])
-  if (wasOpen && !visible().some((t) => t.id === wasOpen)) {
+  // Only move off the open thread when this action actually removed it from the visible
+  // list. A thread opened outside the list (briefing, deep link) stays open — marking it
+  // read must not close it or jump the view to another conversation.
+  if (wasOpen && wasVisible && !visible().some((t) => t.id === wasOpen)) {
     const next = visible()[state.cursor]
     setState("openId", next ? next.id : null)
     if (next) {
@@ -367,6 +371,34 @@ export async function sendCompose() {
       showToast(`Send failed: ${error.message}`)
     },
   )
+}
+
+export async function scheduleComposeSend(sendAt: number) {
+  const compose = state.compose
+  if (!compose) return
+  const split = (value: string) => value.split(/[,;\s]+/).filter(Boolean)
+  const draft: Draft = { threadId: compose.threadId, to: split(compose.to).map((email) => ({ name: "", email })), cc: split(compose.cc).map((email) => ({ name: "", email })), subject: compose.subject, body: compose.body }
+  if (!draft.to.length) return showToast("Add a recipient")
+  setState("compose", null)
+  await client.scheduleSend(draft, sendAt).then(
+    () => showToast(`Scheduled for ${new Date(sendAt).toLocaleString(undefined, { weekday: "short", hour: "numeric", minute: "2-digit" })}`),
+    (error: Error) => {
+      setState("compose", compose)
+      showToast(`Schedule failed: ${error.message}`)
+    },
+  )
+}
+
+export async function searchContactSuggestions(prefix: string) {
+  if (!prefix.trim()) return []
+  const result = await client.contacts(prefix.trim()).catch(() => null)
+  return result?.contacts ?? []
+}
+
+export async function insertSnippet() {
+  const snippets = (await client.snippets().catch(() => null))?.snippets ?? []
+  if (!snippets.length) return showToast("No snippets yet — create one from the palette")
+  return snippets
 }
 
 export async function unsubscribeCurrent() {

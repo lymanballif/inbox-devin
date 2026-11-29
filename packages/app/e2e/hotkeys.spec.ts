@@ -158,3 +158,34 @@ test("# in Trash view untrashes", async ({ page }) => {
   await page.keyboard.press("i")
   await expect(page.locator(`.row[data-id="${id}"]`)).toHaveCount(1)
 })
+
+test("recipient autocomplete completes from contacts", async ({ page }) => {
+  await page.keyboard.press("c")
+  await expect(page.getByTestId("compose")).toBeVisible()
+  // the fixture mailbox seeds contacts; "sasha" matches Sasha Ellis
+  await page.getByTestId("recipient-to").fill("sasha")
+  await expect(page.getByTestId("autocomplete")).toBeVisible({ timeout: 3000 })
+  await page.keyboard.press("Enter")
+  await expect(page.getByTestId("recipient-to")).toHaveValue(/@/)
+  await page.keyboard.press("Escape")
+})
+
+test("send later schedules instead of sending", async ({ page }) => {
+  await page.keyboard.press("c")
+  await page.getByTestId("recipient-to").fill("later@example.com")
+  await page.locator("textarea").fill("scheduled body")
+  await page.getByTestId("send-later").click()
+  await expect(page.getByTestId("send-later-menu")).toBeVisible()
+  await page.getByTestId("send-later-menu").locator("button", { hasText: "In an hour" }).click()
+  await expect(page.getByTestId("toast")).toContainText(/scheduled/i)
+  await expect(page.getByTestId("compose")).toHaveCount(0)
+})
+
+test("snooze mode toggle marks if-no-reply", async ({ page }) => {
+  await page.keyboard.press("h")
+  await expect(page.getByTestId("snooze")).toBeVisible()
+  await expect(page.getByTestId("snooze-mode")).not.toHaveClass(/on/)
+  await page.keyboard.press("n")
+  await expect(page.getByTestId("snooze-mode")).toHaveClass(/on/)
+  await page.keyboard.press("Escape")
+})

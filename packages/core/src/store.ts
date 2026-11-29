@@ -444,7 +444,7 @@ export class Store {
     const like = `${escapeLike(prefix.toLowerCase())}%`
     return this.db
       .query<{ email: string; name: string; interaction_count: number; last_seen_at: number }, [string, string, number]>(
-        `SELECT * FROM contact WHERE email LIKE ? ESCAPE '\' OR lower(name) LIKE ? ESCAPE '\'
+        `SELECT * FROM contact WHERE email LIKE ? ESCAPE '\\' OR lower(name) LIKE ? ESCAPE '\\'
          ORDER BY interaction_count * 1000000 + last_seen_at DESC LIMIT ?`,
       )
       .all(like, like, limit)
@@ -455,7 +455,7 @@ export class Store {
     const like = `%"${escapeLike(email.toLowerCase())}"%`
     return this.db
       .query<ThreadRow, [string, number]>(
-        "SELECT * FROM thread WHERE lower(participants) LIKE ? ESCAPE '\' ORDER BY last_date DESC LIMIT ?",
+        "SELECT * FROM thread WHERE lower(participants) LIKE ? ESCAPE '\\' ORDER BY last_date DESC LIMIT ?",
       )
       .all(like, limit)
       .map(toThread)
@@ -553,7 +553,7 @@ export class Store {
 }
 
 function escapeLike(value: string) {
-  return value.replace(/[\%_]/g, (ch) => `\${ch}`)
+  return value.replace(/[\\%_]/g, (ch) => `\\${ch}`)
 }
 
 function viewSql(view: View) {

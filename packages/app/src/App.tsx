@@ -296,8 +296,69 @@ function Side() {
   )
 }
 
+function RecipientInput(props: { placeholder: string; value: string; onChange: (value: string) => void; autofocus?: boolean }) {
+  const [suggestions, setSuggestions] = createSignal<{ email: string; name: string }[]>([])
+  const [open, setOpen] = createSignal(false)
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const currentToken = () => props.value.split(/[,;]/).at(-1)?.trim() ?? ""
+  const complete = (email: string) => {
+    const parts = props.value.split(/[,;]/)
+    parts[parts.length - 1] = ` ${email}`
+    props.onChange(parts.join(",").replace(/^,/, "").trimStart() + ", ")
+    setOpen(false)
+  }
+  const query = (value: string) => {
+    props.onChange(value)
+    clearTimeout(timer)
+    const token = value.split(/[,;]/).at(-1)?.trim() ?? ""
+    if (token.length < 2) return setOpen(false)
+    timer = setTimeout(() => {
+      void s.searchContactSuggestions(token).then((hits) => {
+        setSuggestions(hits.filter((h) => !value.includes(h.email)))
+        setOpen(hits.length > 0)
+      })
+    }, 120)
+  }
+  return (
+    <div class="recipient-field">
+      <input
+        placeholder={props.placeholder}
+        value={props.value}
+        data-testid={`recipient-${props.placeholder.toLowerCase()}`}
+        onInput={(e) => query(e.currentTarget.value)}
+        onKeyDown={(e) => {
+          if ((e.key === "Tab" || e.key === "Enter") && open() && suggestions()[0]) {
+            e.preventDefault()
+            e.stopPropagation()
+            complete(suggestions()[0]!.email)
+          }
+          if (e.key === "Escape" && open()) {
+            e.stopPropagation()
+            setOpen(false)
+          }
+        }}
+        onBlur={() => setTimeout(() => setOpen(false), 150)}
+        ref={(el) => props.autofocus && queueMicrotask(() => el.focus())}
+      />
+      <Show when={open()}>
+        <div class="autocomplete" data-testid="autocomplete">
+          <For each={suggestions()}>
+            {(hit) => (
+              <button class="autocomplete-item" onMouseDown={(e) => { e.preventDefault(); complete(hit.email) }}>
+                <strong>{hit.name || hit.email}</strong>
+                <span>{hit.email}</span>
+              </button>
+            )}
+          </For>
+        </div>
+      </Show>
+    </div>
+  )
+}
+
 function Compose() {
   const c = () => s.state.compose!
+  const [sendLaterOpen, setSendLaterOpen] = createSignal(false)
   const keys = (e: KeyboardEvent) => {
     if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
       e.preventDefault()
@@ -305,16 +366,46 @@ function Compose() {
     }
     if (e.key === "Escape") s.closeCompose()
   }
+  const laterOptions = () => {
+    const now = new Date()
+    const tomorrow = new Date(now)
+    tomorrow.setDate(now.getDate() + 1)
+    tomorrow.setHours(8, 0, 0, 0)
+    const monday = new Date(now)
+    monday.setDate(now.getDate() + ((8 - now.getDay()) % 7 || 7))
+    monday.setHours(8, 0, 0, 0)
+    return [
+      { label: "In an hour", sendAt: Date.now() + 3_600_000 },
+      { label: "Tomorrow 8am", sendAt: tomorrow.getTime() },
+      { label: "Monday 8am", sendAt: monday.getTime() },
+    ]
+  }
   return (
     <div class="compose" data-testid="compose" onKeyDown={keys}>
-      <input placeholder="To" value={c().to} onInput={(e) => s.updateCompose({ to: e.currentTarget.value })} ref={(el) => !c().to && queueMicrotask(() => el.focus())} />
-      <input placeholder="Cc" value={c().cc} onInput={(e) => s.updateCompose({ cc: e.currentTarget.value })} />
+      <RecipientInput placeholder="To" value={c().to} onChange={(to) => s.updateCompose({ to })} autofocus={!c().to} />
+      <RecipientInput placeholder="Cc" value={c().cc} onChange={(cc) => s.updateCompose({ cc })} />
       <input placeholder="Subject" value={c().subject} onInput={(e) => s.updateCompose({ subject: e.currentTarget.value })} />
       <textarea placeholder="Write…" value={c().body} onInput={(e) => s.updateCompose({ body: e.currentTarget.value })} ref={(el) => c().to && queueMicrotask(() => { el.focus(); el.setSelectionRange(0, 0) })} />
       <div class="actions">
         <button onClick={() => void s.sendCompose()}>
           Send <kbd>{formatKey("mod+Enter")}</kbd>
         </button>
+        <span class="send-later-wrap">
+          <button class="ghost" data-testid="send-later" onClick={() => setSendLaterOpen((v) => !v)}>
+            Send later
+          </button>
+          <Show when={sendLaterOpen()}>
+            <div class="send-later" data-testid="send-later-menu">
+              <For each={laterOptions()}>
+                {(option) => (
+                  <button onClick={() => { setSendLaterOpen(false); void s.scheduleComposeSend(option.sendAt) }}>
+                    {option.label}
+                  </button>
+                )}
+              </For>
+            </div>
+          </Show>
+        </span>
         <button class="ghost" onClick={s.closeCompose}>
           Discard <kbd>Esc</kbd>
         </button>
@@ -428,10 +519,11 @@ function Help() {
 }
 
 function Snooze() {
+  const [ifNoReply, setIfNoReply] = createSignal(false)
   const options = s.snoozeOptions()
   const pick = (until: number) => {
     s.setOverlay(null)
-    void s.act("snooze", { until })
+    void s.act("snooze", { until, mode: ifNoReply() ? "if_no_reply" : "always" })
   }
   return (
     <Modal class="palette">
@@ -441,11 +533,15 @@ function Snooze() {
         ref={(el) => queueMicrotask(() => el.focus())}
         onKeyDown={(e) => {
           if (e.key === "Escape") s.setOverlay(null)
+          if (e.key === "n") return setIfNoReply((v) => !v)
           const option = options[Number(e.key) - 1]
           if (option) pick(option.until)
         }}
       >
         <h2>Remind me</h2>
+        <button class="snooze-mode" classList={{ on: ifNoReply() }} data-testid="snooze-mode" onClick={() => setIfNoReply((v) => !v)}>
+          only if no reply <kbd>n</kbd>
+        </button>
         <ul>
           <For each={options}>
             {(o, i) => (
@@ -523,7 +619,9 @@ function Drafts() {
           // Buttons handle their own Enter/click — running the keymap too would
           // approve the highlighted draft while the user meant to edit or discard it.
           if ((e.target as HTMLElement).tagName === "BUTTON") return
-          if (e.repeat && e.key === "Enter") return
+          // Repeating destructive keys cascades through the queue without the user
+          // seeing what they approved or discarded; only navigation may repeat.
+          if (e.repeat && e.key !== "j" && e.key !== "k") return
           keymap[e.key]?.()
         }}
       >
@@ -532,7 +630,7 @@ function Drafts() {
         <div class="draft-list">
           <For each={s.state.drafts} fallback={<div class="empty">No pending drafts.</div>}>
             {(draft, index) => (
-              <div class="draft-card" classList={{ focused: index() === cursor() }} data-testid="draft-card">
+              <div class="draft-card" classList={{ focused: index() === clamped() }} data-testid="draft-card">
                 <div class="draft-meta">
                   <strong>{draft.subject || "(no subject)"}</strong>
                   <span>To: {draft.to.map((a) => a.email).join(", ")}</span>
