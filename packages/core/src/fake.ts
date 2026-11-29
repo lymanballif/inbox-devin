@@ -73,10 +73,18 @@ export class FakeProvider implements Provider {
   private now: number
   private extra: number
 
-  constructor(options: { now?: number; extra?: number } = {}) {
+  constructor(options: { now?: number; extra?: number; trickle?: boolean } = {}) {
     this.now = options.now ?? Date.now()
     this.extra = options.extra ?? 120
+    this.trickle = options.trickle ?? false
   }
+
+  // Demo trickle: every few minutes a new short message arrives on an existing
+  // important thread, so the proactive agent's auto-draft pipeline is visible
+  // against the fake provider. Off by default so tests stay deterministic.
+  private trickle: boolean
+  private trickleCount = 0
+  private lastTrickle = 0
 
   async *initialSync(): AsyncIterable<SyncBatch> {
     const all = [...seeds.map((seed, index) => build(seed, `t${index + 1}`, this.now)), ...this.fillers()]
@@ -87,7 +95,30 @@ export class FakeProvider implements Provider {
   }
 
   async poll() {
-    return null
+    if (!this.trickle) return null
+    const now = Date.now()
+    if (now - this.lastTrickle < 180_000) return null
+    this.lastTrickle = now
+    this.trickleCount += 1
+    const n = this.trickleCount
+    const seed = seeds[n % seeds.length]!
+    const id = `t${(n % seeds.length) + 1}`
+    const body = `Following up on this — any thoughts? (demo reply ${n})`
+    const message: Message = {
+      id: `${id}-trickle-${n}`,
+      threadId: id,
+      from: seed.from,
+      to: [me],
+      cc: [],
+      subject: `Re: ${seed.subject}`,
+      snippet: body,
+      body,
+      date: now,
+      unread: true,
+    }
+    const existing = build(seed, id, now)
+    const thread: Thread = { ...existing.thread, snippet: body, lastDate: now, unread: true, messageCount: existing.thread.messageCount + 1 }
+    return { threads: [thread], messages: [message] }
   }
 
   async apply(action: Action) {

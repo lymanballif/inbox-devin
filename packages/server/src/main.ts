@@ -177,7 +177,7 @@ if (gmailTokens && (!gmailClientId || !gmailClientSecret)) {
 }
 const provider = gmailTokens && gmailClientId
   ? await (await import("../../core/src/gmail/provider.ts")).GmailProvider.create(home, gmailTokens, gmailClientId, gmailClientSecret)
-  : new FakeProvider()
+  : new FakeProvider({ trickle: !!process.env.INBOX_DEMO_TRICKLE })
 if (gmailTokens && gmailClientId) console.log(`gmail provider active (${provider.account.email})`)
 const inbox = new Inbox(store, provider)
 const plugins = await PluginHost.load(join(home, "plugins"), inbox)
