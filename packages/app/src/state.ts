@@ -268,7 +268,7 @@ export async function undo() {
       // Restore the composer with the draft so the user can correct and resend —
       // the cancelled copy would otherwise be unrecoverable.
       const d = pendingSend.draft
-      setState("compose", { threadId: d.threadId ?? null, to: d.to.map((p) => p.email).join(", "), cc: d.cc.map((p) => p.email).join(", "), subject: d.subject, body: d.body })
+      setState("compose", { threadId: d.threadId ?? null, to: d.to.map((p) => p.email).join(", "), cc: d.cc.map((p) => p.email).join(", "), subject: d.subject, body: d.body, ...(d.attachments?.length ? { attachments: d.attachments } : {}) })
       return showToast("Send cancelled — edit and resend")
     }
     return showToast("Already sent — too late to undo")
@@ -515,6 +515,10 @@ export async function createSnippetFromComposer() {
 export async function attachFiles(files: FileList | null) {
   const compose = state.compose
   if (!compose || !files?.length) return
+  // Capture the compose session: reads are async, and if the user closes or
+  // replaces this draft while a file is being read, the completed read must
+  // not land on the replacement message.
+  const session = compose
   const attachments = [...(compose.attachments ?? [])]
   for (const file of files) {
     if (file.size > 25 * 1024 * 1024) {
@@ -522,10 +526,12 @@ export async function attachFiles(files: FileList | null) {
       continue
     }
     const buffer = await file.arrayBuffer()
+    if (state.compose !== session) return
     let binary = ""
     for (const byte of new Uint8Array(buffer)) binary += String.fromCharCode(byte)
     attachments.push({ filename: file.name, mimeType: file.type || "application/octet-stream", dataBase64: btoa(binary) })
   }
+  if (state.compose !== session) return
   updateCompose({ attachments })
 }
 
@@ -540,6 +546,7 @@ export async function loadSignature() {
 }
 
 export async function saveSignature(signature: string) {
+  if (signature.length > 2000) return showToast("Signature too long — 2000 characters max")
   await client.saveSignature(signature)
   setState("signature", signature)
   setOverlay(null)
@@ -586,6 +593,7 @@ export function editDraft(id: string) {
       subject: draft.subject,
       body: draft.body,
       draftId: draft.id,
+      ...(draft.attachments?.length ? { attachments: draft.attachments } : {}),
     })
   })
 }
