@@ -8,7 +8,7 @@ const UNDO_LIMIT = 100
 
 export class Inbox {
   readonly bus = new Bus()
-  private undo = new Map<string, Thread[]>()
+  private undo = new Map<string, { threads: Thread[]; unreadIds: string[] }>()
   private status: SyncStatus = { state: "idle", pending: 0 }
   private timers: ReturnType<typeof setInterval>[] = []
   private flushing: Promise<void> | null = null
@@ -76,6 +76,8 @@ export class Inbox {
   act(action: Action) {
     const before = this.store.getThreads(action.threadIds)
     const after = before.map((thread) => applyAction(thread, action))
+    // Remember which messages were unread so undoing "read" restores exactly those.
+    const unreadIds = action.type === "read" ? before.flatMap((t) => this.store.messages(t.id).filter((m) => m.unread).map((m) => m.id)) : []
     this.store.transaction(() => {
       after.forEach((thread) => this.store.putThread(thread))
       if (action.type === "read" || action.type === "unread")
@@ -84,7 +86,7 @@ export class Inbox {
     })
     after.forEach((thread) => this.bus.publish({ type: "thread.updated", thread }))
     const undoId = crypto.randomUUID()
-    this.undo.set(undoId, before)
+    this.undo.set(undoId, { threads: before, unreadIds })
     if (this.undo.size > UNDO_LIMIT) this.undo.delete(this.undo.keys().next().value!)
     this.publishStatus()
     void this.flush()
@@ -92,8 +94,9 @@ export class Inbox {
   }
 
   revert(undoId: string) {
-    const before = this.undo.get(undoId)
-    if (!before) throw new Error("nothing to undo")
+    const entry = this.undo.get(undoId)
+    if (!entry) throw new Error("nothing to undo")
+    const before = entry.threads
     this.undo.delete(undoId)
     // Undo only flips the flags the action changed, so later changes (e.g. a reply) survive.
     const reverted = this.store.getThreads(before.map((t) => t.id)).map((now) => {
@@ -105,7 +108,8 @@ export class Inbox {
       reverted.forEach((r) => {
         this.store.putThread(r.thread)
         r.inverse.forEach((action) => {
-          if (action.type === "read" || action.type === "unread") this.store.markMessagesRead(r.thread.id, action.type === "unread")
+          if (action.type === "unread" && entry.unreadIds.length) this.store.markMessagesUnread(entry.unreadIds)
+          else if (action.type === "read" || action.type === "unread") this.store.markMessagesRead(r.thread.id, action.type === "unread")
           this.store.enqueue("action", action)
         })
       }),

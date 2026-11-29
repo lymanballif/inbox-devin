@@ -114,3 +114,13 @@ test("undoing a snooze on a done thread keeps it done", async () => {
   expect(inbox.thread(id)).toMatchObject({ done: true })
   expect(inbox.list("done").threads.some((t) => t.id === id)).toBe(true)
 })
+
+test("undoing read restores only the messages that were unread", async () => {
+  const { inbox } = await setup()
+  const thread = inbox.list("important").threads.find((t) => t.unread && t.messageCount > 1)!
+  const unreadBefore = inbox.thread(thread.id)!.messages.map((m) => m.unread)
+  const { undoId } = inbox.act({ type: "read", threadIds: [thread.id] })
+  inbox.revert(undoId)
+  expect(inbox.thread(thread.id)!.messages.map((m) => m.unread)).toEqual(unreadBefore)
+  expect(unreadBefore).toContain(false)
+})

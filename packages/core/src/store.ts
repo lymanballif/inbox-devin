@@ -191,6 +191,10 @@ export class Store {
     this.db.query("UPDATE message SET unread = ? WHERE thread_id = ?").run(+unread, threadId)
   }
 
+  markMessagesUnread(ids: string[]) {
+    this.transaction(() => ids.forEach((id) => this.db.query("UPDATE message SET unread = 1 WHERE id = ?").run(id)))
+  }
+
   search(query: string, limit = 100) {
     const match = toFtsQuery(query)
     if (!match) return []
