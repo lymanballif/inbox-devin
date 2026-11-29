@@ -145,3 +145,15 @@ test("agent drafts stay pending until approved or discarded", async () => {
   expect(inbox.drafts()).toHaveLength(0)
   expect(provider.sent).toHaveLength(1)
 })
+
+test("approveDraft rolls back draft deletion if writing the message fails", async () => {
+  const { inbox } = await setup()
+  const draft = inbox.saveDraft({ threadId: null, to: [{ name: "", email: "sam@example.com" }], cc: [], subject: "Keep", body: "Retry me" })
+  const orig = inbox.store.putMessage.bind(inbox.store)
+  inbox.store.putMessage = () => {
+    throw new Error("disk full")
+  }
+  expect(() => inbox.approveDraft(draft.id)).toThrow("disk full")
+  inbox.store.putMessage = orig
+  expect(inbox.drafts().map((d) => d.id)).toEqual([draft.id])
+})

@@ -135,15 +135,14 @@ export class Inbox {
   }
 
   approveDraft(id: string) {
-    const draft = this.store.transaction(() => {
-      const existing = this.store.getDraft(id)
-      if (!existing) return null
-      this.store.deleteDraft(id)
-      return existing
+    const existing = this.store.getDraft(id)
+    if (!existing) return null
+    const draft: Draft = { threadId: existing.threadId, to: existing.to, cc: existing.cc, subject: existing.subject, body: existing.body }
+    const result = this.send(draft, () => {
+      if (!this.store.deleteDraft(id)) throw new Error("draft already handled")
     })
-    if (!draft) return null
     this.bus.publish({ type: "draft.removed", id })
-    return this.send({ threadId: draft.threadId, to: draft.to, cc: draft.cc, subject: draft.subject, body: draft.body })
+    return result
   }
 
   discardDraft(id: string) {
@@ -152,7 +151,7 @@ export class Inbox {
     return true
   }
 
-  send(draft: Draft) {
+  send(draft: Draft, inTx?: () => void) {
     const now = Date.now()
     const existing = draft.threadId ? this.store.getThread(draft.threadId) : null
     const threadId = existing?.id ?? `local-${crypto.randomUUID()}`
@@ -188,6 +187,7 @@ export class Inbox {
           hasAttachment: false,
         }
     this.store.transaction(() => {
+      inTx?.()
       this.store.putThread(thread)
       this.store.putMessage(message)
       this.store.enqueue("send", { ...draft, threadId: existing?.id ?? null })
