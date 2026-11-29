@@ -1,20 +1,29 @@
 export type Address = { name: string; email: string }
 
+export type AttachmentMeta = { id: string; filename: string; mimeType: string; size: number; contentId?: string }
+
+export type MessageHeaders = { messageId?: string; references?: string; listUnsubscribe?: string; listUnsubscribePost?: string }
+
 export type Message = {
   id: string
   threadId: string
+  accountId?: string
   from: Address
   to: Address[]
   cc: Address[]
   subject: string
   snippet: string
   body: string
+  bodyHtml?: string | null
+  attachments?: AttachmentMeta[]
+  headers?: MessageHeaders
   date: number
   unread: boolean
 }
 
 export type Thread = {
   id: string
+  accountId?: string
   subject: string
   snippet: string
   participants: Address[]
@@ -27,6 +36,7 @@ export type Thread = {
   trashed: boolean
   sent: boolean
   snoozedUntil: number | null
+  snoozeMode?: "always" | "if_no_reply"
   labels: string[]
   hasAttachment: boolean
 }
@@ -53,15 +63,20 @@ export type ActionType = (typeof actionTypes)[number]
 
 export type Action = { type: ActionType; threadIds: string[]; label?: string; until?: number }
 
+export type DraftAttachment = { filename: string; mimeType: string; dataBase64: string }
+
 export type Draft = {
   threadId: string | null
+  accountId?: string
   to: Address[]
   cc: Address[]
   subject: string
   body: string
+  attachments?: DraftAttachment[]
+  inReplyTo?: string | null
 }
 
-export type PendingDraft = Draft & { id: string; createdAt: number; source: "agent" | "user" }
+export type PendingDraft = Draft & { id: string; createdAt: number; source: "agent" | "user"; reason?: string }
 
 export type SyncStatus = { state: "idle" | "syncing" | "offline" | "error"; pending: number; message?: string }
 
@@ -151,3 +166,14 @@ export function parseDraft(input: unknown): Draft {
     body: typeof value.body === "string" ? value.body : "",
   }
 }
+
+export type Account = { id: string; provider: "fake" | "gmail" | "imap"; email: string; name: string; color?: string }
+
+export type SplitRule = { id: string; pattern: string; important: boolean; createdAt: number }
+
+export type AgentActivity = { id: number; kind: string; threadId: string | null; status: string; summary: string; createdAt: number }
+
+export type Snippet = { id: string; shortcut: string; title: string; subject: string; body: string; updatedAt: number }
+
+export type BriefingItem = { threadId: string; reason: string; subject: string; participants: Address[] }
+export type Briefing = { generatedAt: number; summary: string; items: BriefingItem[] }

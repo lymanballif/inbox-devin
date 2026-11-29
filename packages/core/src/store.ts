@@ -1,9 +1,10 @@
 import { Database } from "bun:sqlite"
-import type { Action, Message, PendingDraft, Thread, View } from "@inbox/schema"
+import type { Account, Action, AgentActivity, Message, PendingDraft, Snippet, SplitRule, Thread, View } from "@inbox/schema"
 import { threadInView, views } from "@inbox/schema"
 
 type ThreadRow = {
   id: string
+  account_id: string
   subject: string
   snippet: string
   participants: string
@@ -16,6 +17,7 @@ type ThreadRow = {
   trashed: number
   sent: number
   snoozed_until: number | null
+  snooze_mode: string
   labels: string
   has_attachment: number
 }
@@ -23,12 +25,16 @@ type ThreadRow = {
 type MessageRow = {
   id: string
   thread_id: string
+  account_id: string
   from_json: string
   to_json: string
   cc_json: string
   subject: string
   snippet: string
   body: string
+  body_html: string | null
+  attachments: string
+  headers: string
   date: number
   unread: number
 }
@@ -36,11 +42,15 @@ type MessageRow = {
 type DraftRow = {
   id: string
   thread_id: string | null
+  account_id: string
   to_json: string
   cc_json: string
   subject: string
   body: string
   source: "agent" | "user"
+  reason: string | null
+  attachments: string
+  in_reply_to: string | null
   created_at: number
 }
 
@@ -114,11 +124,73 @@ export class Store {
         payload TEXT NOT NULL,
         created_at INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS account (
+        id TEXT PRIMARY KEY,
+        provider TEXT NOT NULL,
+        email TEXT NOT NULL,
+        name TEXT NOT NULL,
+        color TEXT,
+        created_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS contact (
+        email TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        interaction_count INTEGER NOT NULL DEFAULT 0,
+        last_seen_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS user_rule (
+        id TEXT PRIMARY KEY,
+        pattern TEXT NOT NULL,
+        important INTEGER NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS agent_run (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        kind TEXT NOT NULL,
+        thread_id TEXT,
+        status TEXT NOT NULL,
+        summary TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS agent_run_dedupe ON agent_run(kind, thread_id);
+      CREATE TABLE IF NOT EXISTS snippet (
+        id TEXT PRIMARY KEY,
+        shortcut TEXT NOT NULL UNIQUE,
+        title TEXT NOT NULL,
+        subject TEXT NOT NULL,
+        body TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS scheduled_send (
+        id TEXT PRIMARY KEY,
+        draft_json TEXT NOT NULL,
+        send_at INTEGER NOT NULL,
+        created_at INTEGER NOT NULL
+      );
     `)
     // Migrate pre-backoff outbox tables.
     const columns = this.db.query<{ name: string }, []>("PRAGMA table_info(outbox)").all().map((c) => c.name)
     if (!columns.includes("next_attempt_at"))
       this.db.exec("ALTER TABLE outbox ADD COLUMN next_attempt_at INTEGER NOT NULL DEFAULT 0")
+    this.migrate()
+  }
+
+  // Additive column migrations: new columns default so existing rows keep working.
+  private migrate() {
+    const add = (table: string, column: string, ddl: string) => {
+      const cols = this.db.query<{ name: string }, []>(`PRAGMA table_info(${table})`).all().map((c) => c.name)
+      if (!cols.includes(column)) this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${ddl}`)
+    }
+    add("thread", "account_id", "account_id TEXT NOT NULL DEFAULT 'default'")
+    add("thread", "snooze_mode", "snooze_mode TEXT NOT NULL DEFAULT 'always'")
+    add("message", "account_id", "account_id TEXT NOT NULL DEFAULT 'default'")
+    add("message", "body_html", "body_html TEXT")
+    add("message", "attachments", "attachments TEXT NOT NULL DEFAULT '[]'")
+    add("message", "headers", "headers TEXT NOT NULL DEFAULT '{}'")
+    add("draft", "account_id", "account_id TEXT NOT NULL DEFAULT 'default'")
+    add("draft", "reason", "reason TEXT")
+    add("draft", "attachments", "attachments TEXT NOT NULL DEFAULT '[]'")
+    add("draft", "in_reply_to", "in_reply_to TEXT")
   }
 
   threadCount() {
@@ -180,14 +252,16 @@ export class Store {
   putThread(thread: Thread) {
     this.db
       .query(
-        `INSERT INTO thread VALUES ($id,$subject,$snippet,$participants,$message_count,$last_date,$unread,$starred,$important,$done,$trashed,$sent,$snoozed_until,$labels,$has_attachment)
-         ON CONFLICT(id) DO UPDATE SET subject=excluded.subject, snippet=excluded.snippet, participants=excluded.participants,
+        `INSERT INTO thread (id, account_id, subject, snippet, participants, message_count, last_date, unread, starred, important, done, trashed, sent, snoozed_until, snooze_mode, labels, has_attachment)
+         VALUES ($id,$account_id,$subject,$snippet,$participants,$message_count,$last_date,$unread,$starred,$important,$done,$trashed,$sent,$snoozed_until,$snooze_mode,$labels,$has_attachment)
+         ON CONFLICT(id) DO UPDATE SET account_id=excluded.account_id, subject=excluded.subject, snippet=excluded.snippet, participants=excluded.participants,
            message_count=excluded.message_count, last_date=excluded.last_date, unread=excluded.unread, starred=excluded.starred,
            important=excluded.important, done=excluded.done, trashed=excluded.trashed, sent=excluded.sent,
-           snoozed_until=excluded.snoozed_until, labels=excluded.labels, has_attachment=excluded.has_attachment`,
+           snoozed_until=excluded.snoozed_until, snooze_mode=excluded.snooze_mode, labels=excluded.labels, has_attachment=excluded.has_attachment`,
       )
       .run({
         $id: thread.id,
+        $account_id: thread.accountId ?? "default",
         $subject: thread.subject,
         $snippet: thread.snippet,
         $participants: JSON.stringify(thread.participants),
@@ -200,6 +274,7 @@ export class Store {
         $trashed: +thread.trashed,
         $sent: +thread.sent,
         $snoozed_until: thread.snoozedUntil,
+        $snooze_mode: thread.snoozeMode ?? "always",
         $labels: JSON.stringify(thread.labels),
         $has_attachment: +thread.hasAttachment,
       })
@@ -213,20 +288,26 @@ export class Store {
     const exists = this.db.query("SELECT 1 FROM message WHERE id = ?").get(message.id)
     this.db
       .query(
-        `INSERT OR REPLACE INTO message VALUES ($id,$thread_id,$from_json,$to_json,$cc_json,$subject,$snippet,$body,$date,$unread)`,
+        `INSERT OR REPLACE INTO message (id, thread_id, account_id, from_json, to_json, cc_json, subject, snippet, body, body_html, attachments, headers, date, unread)
+         VALUES ($id,$thread_id,$account_id,$from_json,$to_json,$cc_json,$subject,$snippet,$body,$body_html,$attachments,$headers,$date,$unread)`,
       )
       .run({
         $id: message.id,
         $thread_id: message.threadId,
+        $account_id: message.accountId ?? "default",
         $from_json: JSON.stringify(message.from),
         $to_json: JSON.stringify(message.to),
         $cc_json: JSON.stringify(message.cc),
         $subject: message.subject,
         $snippet: message.snippet,
         $body: message.body,
+        $body_html: message.bodyHtml ?? null,
+        $attachments: JSON.stringify(message.attachments ?? []),
+        $headers: JSON.stringify(message.headers ?? {}),
         $date: message.date,
         $unread: +message.unread,
       })
+    this.touchContact(message.from, message.date)
     if (exists) this.db.query("DELETE FROM message_fts WHERE message_id = ?").run(message.id)
     this.db
       .query("INSERT INTO message_fts (message_id, thread_id, subject, sender, body) VALUES (?, ?, ?, ?, ?)")
@@ -298,16 +379,20 @@ export class Store {
   putDraft(draft: PendingDraft) {
     this.db
       .query(
-        "INSERT OR REPLACE INTO draft (id, thread_id, to_json, cc_json, subject, body, source, created_at) VALUES ($id, $thread_id, $to, $cc, $subject, $body, $source, $created_at)",
+        "INSERT OR REPLACE INTO draft (id, thread_id, account_id, to_json, cc_json, subject, body, source, reason, attachments, in_reply_to, created_at) VALUES ($id, $thread_id, $account_id, $to, $cc, $subject, $body, $source, $reason, $attachments, $in_reply_to, $created_at)",
       )
       .run({
         $id: draft.id,
         $thread_id: draft.threadId,
+        $account_id: draft.accountId ?? "default",
         $to: JSON.stringify(draft.to),
         $cc: JSON.stringify(draft.cc),
         $subject: draft.subject,
         $body: draft.body,
         $source: draft.source,
+        $reason: draft.reason ?? null,
+        $attachments: JSON.stringify(draft.attachments ?? []),
+        $in_reply_to: draft.inReplyTo ?? null,
         $created_at: draft.createdAt,
       })
   }
@@ -338,6 +423,131 @@ export class Store {
 
   transaction<T>(fn: () => T) {
     return this.db.transaction(fn)()
+  }
+
+  // --- contacts ---
+  touchContact(address: { name: string; email: string }, seenAt: number) {
+    if (!address.email.includes("@")) return
+    this.db
+      .query(
+        `INSERT INTO contact (email, name, interaction_count, last_seen_at) VALUES ($email, $name, 1, $seen)
+         ON CONFLICT(email) DO UPDATE SET
+           name = CASE WHEN excluded.name != '' THEN excluded.name ELSE contact.name END,
+           interaction_count = contact.interaction_count + 1,
+           last_seen_at = MAX(contact.last_seen_at, excluded.last_seen_at)`,
+      )
+      .run({ $email: address.email.toLowerCase(), $name: address.name, $seen: seenAt })
+  }
+
+  searchContacts(prefix: string, limit = 8) {
+    const like = `${prefix.toLowerCase().replace(/[%_]/g, "")}%`
+    return this.db
+      .query<{ email: string; name: string; interaction_count: number; last_seen_at: number }, [string, string, number]>(
+        `SELECT * FROM contact WHERE email LIKE ? OR lower(name) LIKE ?
+         ORDER BY interaction_count * 1000000 + last_seen_at DESC LIMIT ?`,
+      )
+      .all(like, like, limit)
+      .map((row) => ({ email: row.email, name: row.name, interactionCount: row.interaction_count, lastSeenAt: row.last_seen_at }))
+  }
+
+  threadsWithContact(email: string, limit = 10) {
+    const like = `%"${email.toLowerCase()}"%`
+    return this.db
+      .query<ThreadRow, [string, number]>(
+        "SELECT * FROM thread WHERE lower(participants) LIKE ? ORDER BY last_date DESC LIMIT ?",
+      )
+      .all(like, limit)
+      .map(toThread)
+  }
+
+  // --- split rules ---
+  splitRules(): SplitRule[] {
+    return this.db
+      .query<{ id: string; pattern: string; important: number; created_at: number }, []>("SELECT * FROM user_rule ORDER BY created_at")
+      .all()
+      .map((row) => ({ id: row.id, pattern: row.pattern, important: !!row.important, createdAt: row.created_at }))
+  }
+
+  addSplitRule(pattern: string, important: boolean, now = Date.now()) {
+    const rule: SplitRule = { id: `rule-${crypto.randomUUID()}`, pattern: pattern.toLowerCase(), important, createdAt: now }
+    this.db.query("INSERT INTO user_rule (id, pattern, important, created_at) VALUES (?, ?, ?, ?)").run(rule.id, rule.pattern, +important, now)
+    return rule
+  }
+
+  deleteSplitRule(id: string) {
+    return this.db.query("DELETE FROM user_rule WHERE id = ?").run(id).changes > 0
+  }
+
+  // --- agent runs ---
+  logAgentRun(kind: string, threadId: string | null, status: string, summary: string, now = Date.now()) {
+    this.db.query("INSERT INTO agent_run (kind, thread_id, status, summary, created_at) VALUES (?, ?, ?, ?, ?)").run(kind, threadId, status, summary, now)
+  }
+
+  hasAgentRun(kind: string, threadId: string) {
+    return this.db.query("SELECT 1 FROM agent_run WHERE kind = ? AND thread_id = ?").get(kind, threadId) !== null
+  }
+
+  agentActivity(limit = 50): AgentActivity[] {
+    return this.db
+      .query<{ id: number; kind: string; thread_id: string | null; status: string; summary: string; created_at: number }, [number]>(
+        "SELECT * FROM agent_run ORDER BY id DESC LIMIT ?",
+      )
+      .all(limit)
+      .map((row) => ({ id: row.id, kind: row.kind, threadId: row.thread_id, status: row.status, summary: row.summary, createdAt: row.created_at }))
+  }
+
+  // --- snippets ---
+  snippets(): Snippet[] {
+    return this.db
+      .query<{ id: string; shortcut: string; title: string; subject: string; body: string; updated_at: number }, []>("SELECT * FROM snippet ORDER BY shortcut")
+      .all()
+      .map((row) => ({ id: row.id, shortcut: row.shortcut, title: row.title, subject: row.subject, body: row.body, updatedAt: row.updated_at }))
+  }
+
+  putSnippet(snippet: Snippet) {
+    this.db
+      .query("INSERT OR REPLACE INTO snippet (id, shortcut, title, subject, body, updated_at) VALUES (?, ?, ?, ?, ?, ?)")
+      .run(snippet.id, snippet.shortcut, snippet.title, snippet.subject, snippet.body, snippet.updatedAt)
+  }
+
+  deleteSnippet(id: string) {
+    return this.db.query("DELETE FROM snippet WHERE id = ?").run(id).changes > 0
+  }
+
+  // --- scheduled sends ---
+  scheduleSend(id: string, draftJson: string, sendAt: number, now = Date.now()) {
+    this.db.query("INSERT OR REPLACE INTO scheduled_send (id, draft_json, send_at, created_at) VALUES (?, ?, ?, ?)").run(id, draftJson, sendAt, now)
+  }
+
+  dueScheduledSends(now: number) {
+    return this.db
+      .query<{ id: string; draft_json: string; send_at: number }, [number]>("SELECT id, draft_json, send_at FROM scheduled_send WHERE send_at <= ?")
+      .all(now)
+  }
+
+  listScheduledSends() {
+    return this.db
+      .query<{ id: string; draft_json: string; send_at: number; created_at: number }, []>("SELECT * FROM scheduled_send ORDER BY send_at")
+      .all()
+      .map((row) => ({ id: row.id, draft: JSON.parse(row.draft_json), sendAt: row.send_at, createdAt: row.created_at }))
+  }
+
+  deleteScheduledSend(id: string) {
+    return this.db.query("DELETE FROM scheduled_send WHERE id = ?").run(id).changes > 0
+  }
+
+  // --- accounts ---
+  putAccount(account: Account, now = Date.now()) {
+    this.db
+      .query("INSERT OR REPLACE INTO account (id, provider, email, name, color, created_at) VALUES (?, ?, ?, ?, ?, ?)")
+      .run(account.id, account.provider, account.email, account.name, account.color ?? null, now)
+  }
+
+  accounts(): Account[] {
+    return this.db
+      .query<{ id: string; provider: Account["provider"]; email: string; name: string; color: string | null }, []>("SELECT * FROM account ORDER BY created_at")
+      .all()
+      .map((row) => ({ id: row.id, provider: row.provider, email: row.email, name: row.name, color: row.color ?? undefined }))
   }
 }
 
@@ -373,6 +583,7 @@ function toFtsQuery(query: string) {
 function toThread(row: ThreadRow): Thread {
   return {
     id: row.id,
+    accountId: row.account_id,
     subject: row.subject,
     snippet: row.snippet,
     participants: JSON.parse(row.participants),
@@ -385,6 +596,7 @@ function toThread(row: ThreadRow): Thread {
     trashed: !!row.trashed,
     sent: !!row.sent,
     snoozedUntil: row.snoozed_until,
+    snoozeMode: (row.snooze_mode === "if_no_reply" ? "if_no_reply" : "always") as Thread["snoozeMode"],
     labels: JSON.parse(row.labels),
     hasAttachment: !!row.has_attachment,
   }
@@ -394,12 +606,16 @@ function toMessage(row: MessageRow): Message {
   return {
     id: row.id,
     threadId: row.thread_id,
+    accountId: row.account_id,
     from: JSON.parse(row.from_json),
     to: JSON.parse(row.to_json),
     cc: JSON.parse(row.cc_json),
     subject: row.subject,
     snippet: row.snippet,
     body: row.body,
+    bodyHtml: row.body_html,
+    attachments: JSON.parse(row.attachments),
+    headers: JSON.parse(row.headers),
     date: row.date,
     unread: !!row.unread,
   }
@@ -409,11 +625,15 @@ function toDraft(row: DraftRow): PendingDraft {
   return {
     id: row.id,
     threadId: row.thread_id,
+    accountId: row.account_id,
     to: JSON.parse(row.to_json),
     cc: JSON.parse(row.cc_json),
     subject: row.subject,
     body: row.body,
     source: row.source,
+    reason: row.reason ?? undefined,
+    attachments: JSON.parse(row.attachments),
+    inReplyTo: row.in_reply_to,
     createdAt: row.created_at,
   }
 }
