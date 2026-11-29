@@ -1,4 +1,5 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { isIP } from "node:net"
 import { homedir, networkInterfaces } from "node:os"
 import { join } from "node:path"
 import { FakeProvider, Inbox, Store } from "@inbox/core"
@@ -32,7 +33,8 @@ function resolveTls(home: string, hostname: string) {
   // Keep one persistent local CA so re-issuing leaf certs for new LAN IPs never breaks device trust.
   const caCertPath = join(home, "ca-cert.pem")
   const caKeyPath = join(home, "ca-key.pem")
-  if (!existsSync(caCertPath) || !existsSync(caKeyPath)) {
+  const caCreated = !existsSync(caCertPath) || !existsSync(caKeyPath)
+  if (caCreated) {
     writeFileSync(caKeyPath, "", { mode: 0o600 })
     runOpenssl(
       [
@@ -64,11 +66,11 @@ function resolveTls(home: string, hostname: string) {
   const certPath = join(home, "tls-cert.pem")
   const keyPath = join(home, "tls-key.pem")
   const sansPath = join(home, "tls-sans")
-  const ips = hostname === "0.0.0.0" ? lanAddresses().sort() : [hostname]
-  const needed = ips.map((ip) => `IP:${ip}`)
+  const hosts = hostname === "0.0.0.0" ? lanAddresses().sort() : [hostname]
+  const needed = hosts.map((host) => `${isIP(host) ? "IP" : "DNS"}:${host}`)
   const saved = existsSync(sansPath) ? readFileSync(sansPath, "utf8").trim().split(",") : []
   const covered = needed.every((san) => saved.includes(san))
-  if (!existsSync(certPath) || !existsSync(keyPath) || !covered) {
+  if (caCreated || !existsSync(certPath) || !existsSync(keyPath) || !covered) {
     const sans = ["DNS:localhost", "IP:127.0.0.1", ...needed].join(",")
     const csrPath = join(home, "tls.csr")
     const extPath = join(home, "tls.ext")
