@@ -26,9 +26,11 @@ export class Inbox {
     this.timers.push(setInterval(() => this.wakeSnoozed(), options.snoozeMs ?? 30_000))
   }
 
-  // Re-announce threads whose reminder came due so open clients move them back to the inbox.
+  // Clear reminders that came due and re-announce them, so clients show them regardless of their own clock.
   wakeSnoozed(now = Date.now()) {
-    this.store.dueSnoozed(this.snoozeCheckedAt, now).forEach((thread) => this.bus.publish({ type: "thread.updated", thread }))
+    const woken = this.store.dueSnoozed(this.snoozeCheckedAt, now).map((thread) => ({ ...thread, snoozedUntil: null }))
+    this.store.transaction(() => woken.forEach((thread) => this.store.putThread(thread)))
+    woken.forEach((thread) => this.bus.publish({ type: "thread.updated", thread }))
     this.snoozeCheckedAt = now
   }
 

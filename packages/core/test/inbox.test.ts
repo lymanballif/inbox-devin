@@ -103,6 +103,7 @@ test("wakeSnoozed re-announces threads whose reminder came due", async () => {
   expect(woken).toEqual([])
   inbox.wakeSnoozed(due)
   expect(woken).toEqual([id])
+  expect(inbox.thread(id)!.snoozedUntil).toBeNull()
 })
 
 test("undoing a snooze on a done thread keeps it done", async () => {
