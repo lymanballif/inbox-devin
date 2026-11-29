@@ -496,6 +496,9 @@ function Drafts() {
                 <div class="draft-meta">
                   <strong>{draft.subject || "(no subject)"}</strong>
                   <span>To: {draft.to.map((a) => a.email).join(", ")}</span>
+                  <Show when={draft.cc.length > 0}>
+                    <span>Cc: {draft.cc.map((a) => a.email).join(", ")}</span>
+                  </Show>
                 </div>
                 <div class="draft-body">{draft.body}</div>
                 <div class="draft-actions">

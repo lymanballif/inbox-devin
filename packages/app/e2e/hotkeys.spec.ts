@@ -83,7 +83,7 @@ test("agent draft appears in header and sends only after approval", async ({ pag
       jsonrpc: "2.0",
       id: 1,
       method: "tools/call",
-      params: { name: "draft_mail", arguments: { to: ["alex@example.com"], subject: "Agent follow-up", body: "Checking in." } },
+      params: { name: "draft_mail", arguments: { to: ["alex@example.com"], cc: ["sam@example.com"], subject: "Agent follow-up", body: "Checking in." } },
     },
   })
   expect(rpc.ok()).toBe(true)
@@ -91,6 +91,7 @@ test("agent draft appears in header and sends only after approval", async ({ pag
   await expect(pill).toBeVisible()
   await pill.click()
   await expect(page.getByTestId("drafts")).toContainText("Agent follow-up")
+  await expect(page.getByTestId("drafts")).toContainText("Cc: sam@example.com")
   await page.getByTestId("approve-draft").click()
   await expect(page.getByTestId("toast")).toContainText(/approved/i)
   await expect(pill).toHaveCount(0)
