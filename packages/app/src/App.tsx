@@ -464,7 +464,10 @@ function RecipientInput(props: { placeholder: string; value: string; onChange: (
 }
 
 function Compose() {
-  const c = () => s.state.compose!
+  // Solid re-evaluates child bindings during the same flush that nulls the compose,
+  // before <Show> disposes — so a null-safe fallback is required here, not optional.
+  const EMPTY: import("./state").ComposeState = { threadId: null, to: "", cc: "", subject: "", body: "" }
+  const c = () => s.state.compose ?? EMPTY
   const [sendLaterOpen, setSendLaterOpen] = createSignal(false)
   const keys = (e: KeyboardEvent) => {
     if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
