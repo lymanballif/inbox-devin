@@ -81,3 +81,26 @@ test("list and search stay fast on a large mailbox", async () => {
   expect(listMs).toBeLessThan(50)
   expect(searchMs).toBeLessThan(50)
 }, 60_000)
+
+test("undo only reverts the action's flags, keeping a later reply", async () => {
+  const { inbox } = await setup()
+  const id = inbox.list("important").threads[0]!.id
+  const { undoId } = inbox.act({ type: "star", threadIds: [id] })
+  inbox.send({ threadId: id, to: [{ name: "", email: "a@example.com" }], cc: [], subject: "Re", body: "later reply" })
+  const count = inbox.thread(id)!.messageCount
+  inbox.revert(undoId)
+  expect(inbox.thread(id)).toMatchObject({ starred: false, messageCount: count, sent: true, snippet: "later reply" })
+})
+
+test("wakeSnoozed re-announces threads whose reminder came due", async () => {
+  const { inbox } = await setup()
+  const id = inbox.list("important").threads[0]!.id
+  const due = Date.now() + 1000
+  inbox.act({ type: "snooze", threadIds: [id], until: due })
+  const woken: string[] = []
+  inbox.bus.subscribe((event) => event.type === "thread.updated" && woken.push(event.thread.id))
+  inbox.wakeSnoozed(due - 1)
+  expect(woken).toEqual([])
+  inbox.wakeSnoozed(due)
+  expect(woken).toEqual([id])
+})

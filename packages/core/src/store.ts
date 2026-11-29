@@ -101,6 +101,13 @@ export class Store {
       .map(toThread)
   }
 
+  dueSnoozed(after: number, now: number) {
+    return this.db
+      .query<ThreadRow, { $after: number; $now: number }>("SELECT * FROM thread WHERE snoozed_until > $after AND snoozed_until <= $now")
+      .all({ $after: after, $now: now })
+      .map(toThread)
+  }
+
   counts(now = Date.now()) {
     return Object.fromEntries(
       views.map((view) => [

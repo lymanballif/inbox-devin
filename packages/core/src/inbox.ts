@@ -12,16 +12,24 @@ export class Inbox {
   private status: SyncStatus = { state: "idle", pending: 0 }
   private timers: ReturnType<typeof setInterval>[] = []
   private flushing: Promise<void> | null = null
+  private snoozeCheckedAt = Date.now()
 
   constructor(
     readonly store: Store,
     readonly provider: Provider,
   ) {}
 
-  async start(options: { pollMs?: number; flushMs?: number } = {}) {
+  async start(options: { pollMs?: number; flushMs?: number; snoozeMs?: number } = {}) {
     if (!this.store.meta("synced")) await this.initialSync()
     this.timers.push(setInterval(() => void this.flush(), options.flushMs ?? 1000))
     this.timers.push(setInterval(() => void this.poll(), options.pollMs ?? 15_000))
+    this.timers.push(setInterval(() => this.wakeSnoozed(), options.snoozeMs ?? 30_000))
+  }
+
+  // Re-announce threads whose reminder came due so open clients move them back to the inbox.
+  wakeSnoozed(now = Date.now()) {
+    this.store.dueSnoozed(this.snoozeCheckedAt, now).forEach((thread) => this.bus.publish({ type: "thread.updated", thread }))
+    this.snoozeCheckedAt = now
   }
 
   stop() {
@@ -87,19 +95,26 @@ export class Inbox {
     const before = this.undo.get(undoId)
     if (!before) throw new Error("nothing to undo")
     this.undo.delete(undoId)
-    const current = this.store.getThreads(before.map((t) => t.id))
-    const inverse = before.flatMap((prev) => {
-      const now = current.find((t) => t.id === prev.id)
-      return now ? inverseActions(now, prev) : []
+    // Undo only flips the flags the action changed, so later changes (e.g. a reply) survive.
+    const reverted = this.store.getThreads(before.map((t) => t.id)).map((now) => {
+      const prev = before.find((t) => t.id === now.id)!
+      const inverse = inverseActions(now, prev)
+      return { thread: inverse.reduce(applyAction, now), inverse }
     })
-    this.store.transaction(() => {
-      before.forEach((thread) => this.store.putThread(thread))
-      inverse.forEach((action) => this.store.enqueue("action", action))
-    })
-    before.forEach((thread) => this.bus.publish({ type: "thread.updated", thread }))
+    this.store.transaction(() =>
+      reverted.forEach((r) => {
+        this.store.putThread(r.thread)
+        r.inverse.forEach((action) => {
+          if (action.type === "read" || action.type === "unread") this.store.markMessagesRead(r.thread.id, action.type === "unread")
+          this.store.enqueue("action", action)
+        })
+      }),
+    )
+    const threads = reverted.map((r) => r.thread)
+    threads.forEach((thread) => this.bus.publish({ type: "thread.updated", thread }))
     this.publishStatus()
     void this.flush()
-    return { threads: before }
+    return { threads }
   }
 
   send(draft: Draft) {
