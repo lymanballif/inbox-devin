@@ -44,9 +44,11 @@ Bun + TypeScript monorepo. Minimal dependencies: `bun:sqlite`, `Bun.serve`, one 
 
 ## Agent first
 
-- `/mcp` exposes tools: `search_mail`, `get_thread`, `archive`, `label`, `draft_reply`, `send` (send requires UI confirmation).
-- In-app agent (Cmd+K → "Ask"): summarize thread, draft reply, triage inbox — via OpenRouter, key from env, model configurable.
-- Plugins in `~/.inbox/plugins/*.ts`: hooks on `message.received`, custom commands for the palette, custom split filters.
+- `/mcp` exposes tools: `search_mail`, `list_threads`, `get_thread`, `apply_action`, `draft_mail` (no direct send — drafts always wait for explicit user approval in the UI; the MCP token cannot approve or send).
+- In-app agent (⌘J "Ask"): OpenRouter tool-calling loop over the same tool registry — summarize, search, triage, and draft. Key from `OPENROUTER_API_KEY`, model via `INBOX_AGENT_MODEL`.
+- Plugins in `~/.inbox/plugins/*.ts`: default-export `{ name, onMessageReceived, classify, commands }` — ingest-time importance classification, new-message hooks, and server-side commands that surface in the palette.
+- Outbox retries use exponential backoff (≤ 5 min) and dead-letter after 8 attempts; a rejected action never blocks the queue behind it.
+- Every bus event is appended to an ordered `event_log` table — the replication source for a second machine later.
 
 ## Speed (budgets, enforced by tests where possible)
 
@@ -79,7 +81,7 @@ All actions are also palette commands (one registry drives hotkeys, palette, and
 2. **UI + hotkeys:** split inbox (Important/Other), thread view, compose, palette, cheatsheet, optimistic actions + undo, dark UI matching the video. Playwright hotkey e2e.
 3. **Gmail:** OAuth, initial + incremental sync, outbox replay. (Needs a Google OAuth client ID/secret from John.)
 4. **Agent:** `/mcp`, Ask/summarize/draft via OpenRouter, plugin hooks.
-5. **Always running + many windows:** launchd agent, phone pairing (QR + token) + PWA, Tauri shell.
+5. **Always running + many windows:** launchd agent (`bun packages/server/src/install-service.ts`), phone pairing (terminal + in-app QR, HTTPS with persistent local CA) + PWA, Tauri shell.
 
 ## Model policy (John's rule)
 

@@ -97,3 +97,64 @@ test("agent draft appears in header and sends only after approval", async ({ pag
   await expect(page.getByTestId("toast")).toContainText(/approved/i)
   await expect(pill).toHaveCount(0)
 })
+
+test("multi-step undo: z z undoes two actions", async ({ page }) => {
+  const first = await cursor(page).getAttribute("data-id")
+  await page.keyboard.press("e")
+  const second = await cursor(page).getAttribute("data-id")
+  await page.keyboard.press("e")
+  await expect(page.locator(`.row[data-id="${first}"]`)).toHaveCount(0)
+  await expect(page.locator(`.row[data-id="${second}"]`)).toHaveCount(0)
+  await page.keyboard.press("z")
+  await expect(page.locator(`.row[data-id="${second}"]`)).toHaveCount(1)
+  await page.keyboard.press("z")
+  await expect(page.locator(`.row[data-id="${first}"]`)).toHaveCount(1)
+})
+
+test("g d opens drafts queue", async ({ page }) => {
+  await page.keyboard.press("g")
+  await expect(page.getByTestId("chord")).toBeVisible()
+  await page.keyboard.press("d")
+  await expect(page.getByTestId("drafts")).toBeVisible()
+  await expect(page.getByTestId("drafts")).toContainText("No pending drafts")
+  await page.keyboard.press("Escape")
+})
+
+test("edit draft opens composer and sending consumes the draft", async ({ page }) => {
+  await page.request.post("/mcp", {
+    headers: { authorization: "Bearer e2e-mcp-token", "content-type": "application/json" },
+    data: {
+      jsonrpc: "2.0",
+      id: 2,
+      method: "tools/call",
+      params: { name: "draft_mail", arguments: { to: ["edit@example.com"], subject: "Edit me", body: "Original body" } },
+    },
+  })
+  await expect(page.getByTestId("drafts-pill")).toBeVisible()
+  await page.getByTestId("drafts-pill").click()
+  await page.getByTestId("edit-draft").click()
+  const compose = page.getByTestId("compose")
+  await expect(compose).toBeVisible()
+  await expect(compose.locator("input").nth(0)).toHaveValue("edit@example.com")
+  await expect(compose.locator("textarea")).toHaveValue("Original body")
+  await compose.locator("textarea").fill("Edited body")
+  await page.keyboard.press("Control+Enter")
+  await expect(page.getByTestId("toast")).toContainText(/sent/i)
+  // The pending draft is consumed by the send.
+  await expect(page.getByTestId("drafts-pill")).toHaveCount(0)
+})
+
+test("# in Trash view untrashes", async ({ page }) => {
+  const id = await cursor(page).getAttribute("data-id")
+  await page.keyboard.press("#")
+  await expect(page.locator(`.row[data-id="${id}"]`)).toHaveCount(0)
+  await page.keyboard.press("g")
+  await page.keyboard.press("#")
+  await expect(page.locator(`.row[data-id="${id}"]`)).toHaveCount(1)
+  // The trashed row is the only row in Trash, so the cursor starts on it — pressing # untrashes.
+  await page.keyboard.press("#")
+  await expect(page.locator(`.row[data-id="${id}"]`)).toHaveCount(0)
+  await page.keyboard.press("g")
+  await page.keyboard.press("i")
+  await expect(page.locator(`.row[data-id="${id}"]`)).toHaveCount(1)
+})
