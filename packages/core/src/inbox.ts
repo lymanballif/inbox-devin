@@ -264,11 +264,16 @@ export class Inbox {
       subject: draft.subject,
       snippet: draft.body.slice(0, 140),
       body: draft.body,
+      // Keep the attachment metadata on the local sent copy so the Sent view shows
+      // what went out; content itself lives at the provider once sync reconciles.
+      ...(draft.attachments?.length
+        ? { attachments: draft.attachments.map((a, i) => ({ id: `local-att-${i}-${crypto.randomUUID().slice(0, 8)}`, filename: a.filename, mimeType: a.mimeType, size: Math.round((a.dataBase64.length * 3) / 4) })) }
+        : {}),
       date: now,
       unread: false,
     }
     const thread: Thread = existing
-      ? { ...existing, messageCount: existing.messageCount + 1, lastDate: now, snippet: message.snippet, sent: true }
+      ? { ...existing, messageCount: existing.messageCount + 1, lastDate: now, snippet: message.snippet, sent: true, ...(draft.attachments?.length ? { hasAttachment: true } : {}) }
       : {
           id: threadId,
           subject: draft.subject,
