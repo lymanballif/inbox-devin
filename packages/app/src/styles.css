@@ -154,3 +154,5 @@ kbd { font: 11px ui-monospace, monospace; padding: 1px 5px; border: 1px solid va
 .compose-attachments { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 14px 0; }
 .compose-attachments .attachment-chip { display: inline-flex; align-items: center; gap: 4px; }
 .attach-label { cursor: pointer; padding: 6px 12px; border-radius: 6px; }
+
+.briefing-item.cursor { background: var(--cursor); }

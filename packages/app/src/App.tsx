@@ -794,14 +794,32 @@ function Drafts() {
 }
 
 function Briefing() {
+  const [cursor, setCursor] = createSignal(0)
   const open = (threadId: string) => {
     s.setOverlay(null)
     if (threadId) return s.openThreadById(threadId)
     s.setOverlay("drafts")
   }
+  const keymap: Record<string, () => void> = {
+    j: () => setCursor((i) => Math.min(i + 1, (s.state.briefing?.items.length ?? 1) - 1)),
+    k: () => setCursor((i) => Math.max(i - 1, 0)),
+    Enter: () => {
+      const item = s.state.briefing?.items[cursor()]
+      if (item) open(item.threadId)
+    },
+  }
   return (
     <Modal class="palette">
-      <div tabindex="-1" data-testid="briefing" ref={(el) => queueMicrotask(() => el.focus())} onKeyDown={(e) => e.key === "Escape" && s.setOverlay(null)}>
+      <div
+        tabindex="-1"
+        data-testid="briefing"
+        ref={(el) => queueMicrotask(() => el.focus())}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") return s.setOverlay(null)
+          if ((e.target as HTMLElement).tagName === "BUTTON") return
+          if (!e.repeat) keymap[e.key]?.()
+        }}
+      >
         <h2>Briefing</h2>
         <Show when={s.state.briefing} fallback={<div class="empty">Generating briefing…</div>}>
           {(briefing) => (
@@ -809,8 +827,8 @@ function Briefing() {
               <p class="briefing-summary">{briefing().summary}</p>
               <div class="draft-list">
                 <For each={briefing().items} fallback={<div class="empty">Inbox zero — nothing needs you.</div>}>
-                  {(item) => (
-                    <button class="briefing-item" data-testid="briefing-item" onClick={() => open(item.threadId)}>
+                  {(item, index) => (
+                    <button class={`briefing-item${index() === cursor() ? " cursor" : ""}`} data-testid="briefing-item" onClick={() => open(item.threadId)}>
                       <span class="briefing-reason">{item.reason}</span>
                       <strong>{item.subject || "(no subject)"}</strong>
                       <span>{item.participants[0]?.name || item.participants[0]?.email}</span>
