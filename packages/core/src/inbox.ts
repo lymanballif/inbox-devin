@@ -234,7 +234,7 @@ export class Inbox {
           id: threadId,
           subject: draft.subject,
           snippet: message.snippet,
-          participants: [this.provider.account, ...draft.to],
+          participants: [this.provider.account, ...draft.to, ...draft.cc],
           messageCount: 1,
           lastDate: now,
           unread: false,
@@ -322,11 +322,24 @@ export class Inbox {
         if (cancelled !== existing) merged.push(cancelled)
       }
     }
+    // People who join mid-thread (new recipients, cc additions) become participants,
+    // so contact history and sender rules see the whole conversation.
+    const withParticipants = merged.map((thread) => {
+      const seen = new Set(thread.participants.map((p) => p.email.toLowerCase()))
+      const additions: typeof thread.participants = []
+      for (const person of messages.filter((m) => m.threadId === thread.id).flatMap((m) => [m.from, ...m.to, ...m.cc])) {
+        if (!person.email || seen.has(person.email.toLowerCase())) continue
+        seen.add(person.email.toLowerCase())
+        additions.push(person)
+      }
+      if (!additions.length) return thread
+      return { ...thread, participants: [...thread.participants, ...additions] }
+    })
     this.store.transaction(() => {
-      merged.forEach((thread) => this.store.putThread(thread))
+      withParticipants.forEach((thread) => this.store.putThread(thread))
       messages.forEach((message) => this.store.putMessage(message))
     })
-    merged.forEach((thread) => this.bus.publish({ type: "thread.updated", thread }))
+    withParticipants.forEach((thread) => this.bus.publish({ type: "thread.updated", thread }))
     if (fresh.length && this.plugins) void this.plugins.notifyReceived(fresh)
   }
 
@@ -346,7 +359,9 @@ function inverseActions(now: Thread, prev: Thread): Action[] {
     changed ? [{ type: on ? yes : no, threadIds: ids }] : []
   // Snooze goes first: applying it clears `done`, so the done flip must come after.
   return [
-    ...(now.snoozedUntil !== prev.snoozedUntil ? [{ type: "snooze", threadIds: ids, until: prev.snoozedUntil ?? 0 } as Action] : []),
+    ...(now.snoozedUntil !== prev.snoozedUntil || now.snoozeMode !== prev.snoozeMode
+      ? [{ type: "snooze", threadIds: ids, until: prev.snoozedUntil ?? 0, mode: prev.snoozeMode } as Action]
+      : []),
     ...flip(now.done !== prev.done, prev.done, "done", "undone"),
     ...flip(now.trashed !== prev.trashed, prev.trashed, "trash", "untrash"),
     ...flip(now.starred !== prev.starred, prev.starred, "star", "unstar"),

@@ -308,6 +308,7 @@ export class Store {
         $unread: +message.unread,
       })
     this.touchContact(message.from, message.date)
+    for (const recipient of [...message.to, ...message.cc]) this.touchContact(recipient, message.date)
     if (exists) this.db.query("DELETE FROM message_fts WHERE message_id = ?").run(message.id)
     this.db
       .query("INSERT INTO message_fts (message_id, thread_id, subject, sender, body) VALUES (?, ?, ?, ?, ?)")
@@ -440,10 +441,10 @@ export class Store {
   }
 
   searchContacts(prefix: string, limit = 8) {
-    const like = `${prefix.toLowerCase().replace(/[%_]/g, "")}%`
+    const like = `${escapeLike(prefix.toLowerCase())}%`
     return this.db
       .query<{ email: string; name: string; interaction_count: number; last_seen_at: number }, [string, string, number]>(
-        `SELECT * FROM contact WHERE email LIKE ? OR lower(name) LIKE ?
+        `SELECT * FROM contact WHERE email LIKE ? ESCAPE '\' OR lower(name) LIKE ? ESCAPE '\'
          ORDER BY interaction_count * 1000000 + last_seen_at DESC LIMIT ?`,
       )
       .all(like, like, limit)
@@ -451,10 +452,10 @@ export class Store {
   }
 
   threadsWithContact(email: string, limit = 10) {
-    const like = `%"${email.toLowerCase()}"%`
+    const like = `%"${escapeLike(email.toLowerCase())}"%`
     return this.db
       .query<ThreadRow, [string, number]>(
-        "SELECT * FROM thread WHERE lower(participants) LIKE ? ORDER BY last_date DESC LIMIT ?",
+        "SELECT * FROM thread WHERE lower(participants) LIKE ? ESCAPE '\' ORDER BY last_date DESC LIMIT ?",
       )
       .all(like, limit)
       .map(toThread)
@@ -521,7 +522,7 @@ export class Store {
 
   dueScheduledSends(now: number) {
     return this.db
-      .query<{ id: string; draft_json: string; send_at: number }, [number]>("SELECT id, draft_json, send_at FROM scheduled_send WHERE send_at <= ?")
+      .query<{ id: string; draft_json: string; send_at: number }, [number]>("SELECT id, draft_json, send_at FROM scheduled_send WHERE send_at <= ? ORDER BY send_at")
       .all(now)
   }
 
@@ -549,6 +550,10 @@ export class Store {
       .all()
       .map((row) => ({ id: row.id, provider: row.provider, email: row.email, name: row.name, color: row.color ?? undefined }))
   }
+}
+
+function escapeLike(value: string) {
+  return value.replace(/[\%_]/g, (ch) => `\${ch}`)
 }
 
 function viewSql(view: View) {

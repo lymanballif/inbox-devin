@@ -30,7 +30,7 @@ export function createHandler(inbox: Inbox, options: ServerOptions) {
       if (!LOOPBACK.includes(peer) && url.protocol !== "https:") return json({ error: "LAN access requires HTTPS" }, 403)
       const isSendOrApprove =
         request.method === "POST" &&
-        (url.pathname === "/api/send" || (url.pathname.startsWith("/api/drafts/") && (url.pathname.endsWith("/approve") || url.pathname.endsWith("/send-edited"))))
+        (url.pathname === "/api/send" || url.pathname === "/api/scheduled" || (url.pathname.startsWith("/api/drafts/") && (url.pathname.endsWith("/approve") || url.pathname.endsWith("/send-edited"))))
       if (isSendOrApprove ? !authorizedUserAction(request, url, options.token, peer) : !authorized(request, url, options.token, peer))
         return json({ error: "unauthorized" }, 401)
       if (crossSite(request)) return json({ error: "cross-origin request rejected" }, 403)
