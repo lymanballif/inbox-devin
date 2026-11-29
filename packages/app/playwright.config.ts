@@ -1,0 +1,14 @@
+import { defineConfig } from "@playwright/test"
+
+const port = 4399
+
+export default defineConfig({
+  testDir: "e2e",
+  use: { baseURL: `http://127.0.0.1:${port}` },
+  webServer: {
+    command: `rm -rf /tmp/inbox-e2e && bun ../server/src/main.ts`,
+    env: { INBOX_HOME: "/tmp/inbox-e2e", INBOX_PORT: String(port) },
+    url: `http://127.0.0.1:${port}/api/status`,
+    reuseExistingServer: false,
+  },
+})

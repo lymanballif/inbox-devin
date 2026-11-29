@@ -1,0 +1,334 @@
+import { batch } from "solid-js"
+import { createStore, produce } from "solid-js/store"
+import { createClient } from "@inbox/client"
+import type { Action, ActionType, Address, Draft, SyncStatus, Thread, ThreadDetail, View } from "@inbox/schema"
+import { applyAction, threadInView, views } from "@inbox/schema"
+
+export const client = createClient()
+
+export type Overlay = "palette" | "help" | "snooze" | "label" | "ask" | null
+export type ComposeState = { threadId: string | null; to: string; cc: string; subject: string; body: string }
+
+export const splits: View[] = ["important", "other"]
+export const viewNames: Record<View, string> = {
+  important: "Important",
+  other: "Other",
+  starred: "Starred",
+  snoozed: "Reminders",
+  sent: "Sent",
+  done: "Done",
+  trash: "Trash",
+}
+
+const [state, setState] = createStore({
+  view: "important" as View,
+  threads: [] as Thread[],
+  counts: Object.fromEntries(views.map((v) => [v, 0])) as Record<View, number>,
+  cursor: 0,
+  selected: [] as string[],
+  openId: null as string | null,
+  details: {} as Record<string, ThreadDetail>,
+  search: null as { query: string; threads: Thread[] } | null,
+  overlay: null as Overlay,
+  compose: null as ComposeState | null,
+  toast: null as { text: string; undoId?: string } | null,
+  account: { name: "", email: "" } as Address,
+  sync: { state: "idle", pending: 0 } as SyncStatus,
+  answer: null as string | null,
+  connected: false,
+})
+
+export { state }
+
+const listCache = new Map<View, Thread[]>()
+let lastUndo: string | null = null
+let toastTimer: ReturnType<typeof setTimeout> | undefined
+
+export const visible = () => state.search?.threads ?? state.threads
+export const current = () => visible()[state.cursor]
+export const targets = () => (state.selected.length ? state.selected : state.openId ? [state.openId] : current() ? [current()!.id] : [])
+
+export async function boot() {
+  client.subscribe(onEvent, () => setState("connected", true))
+  const [status] = await Promise.all([client.status(), loadView(state.view)])
+  setState({ account: status.account, sync: status.sync })
+  splits.filter((v) => v !== state.view).forEach((v) => void prefetchView(v))
+}
+
+export async function loadView(view: View) {
+  const cached = listCache.get(view)
+  batch(() => {
+    setState({ view, cursor: 0, selected: [], openId: null, search: null })
+    if (cached) setState("threads", cached)
+  })
+  const result = await client.threads(view)
+  listCache.set(view, result.threads)
+  if (state.view !== view) return
+  batch(() => {
+    setState({ threads: result.threads, counts: result.counts })
+    if (state.cursor >= result.threads.length) setState("cursor", Math.max(0, result.threads.length - 1))
+  })
+  prefetchAround()
+}
+
+async function prefetchView(view: View) {
+  const result = await client.threads(view)
+  listCache.set(view, result.threads)
+  setState("counts", result.counts)
+}
+
+export function move(delta: number, extend = false) {
+  const list = visible()
+  if (!list.length) return
+  const next = Math.min(list.length - 1, Math.max(0, state.cursor + delta))
+  batch(() => {
+    if (extend) {
+      const ids = new Set(state.selected)
+      ids.add(list[state.cursor]!.id)
+      ids.add(list[next]!.id)
+      setState("selected", [...ids])
+    }
+    setState("cursor", next)
+    if (state.openId) setState("openId", list[next]!.id)
+  })
+  prefetchAround()
+  if (state.openId) markReadOnOpen()
+}
+
+export function setCursor(index: number) {
+  setState("cursor", index)
+  prefetchAround()
+}
+
+export function toggleSelect() {
+  const id = current()?.id
+  if (!id) return
+  setState("selected", (ids) => (ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id]))
+}
+
+export function clearSelection() {
+  setState("selected", [])
+}
+
+export function open(index = state.cursor) {
+  const thread = visible()[index]
+  if (!thread) return
+  batch(() => setState({ cursor: index, openId: thread.id }))
+  void ensureDetail(thread.id)
+  markReadOnOpen()
+}
+
+export function close() {
+  setState("openId", null)
+}
+
+function markReadOnOpen() {
+  const thread = visible()[state.cursor]
+  if (thread?.unread) void act("read", { silent: true, ids: [thread.id] })
+}
+
+export async function ensureDetail(id: string) {
+  if (state.details[id]) return state.details[id]
+  const detail = await client.thread(id)
+  setState("details", id, detail)
+  return detail
+}
+
+function prefetchAround() {
+  const list = visible()
+  ;[state.cursor, state.cursor + 1, state.cursor - 1].forEach((i) => {
+    const t = list[i]
+    if (t && !state.details[t.id]) void ensureDetail(t.id)
+  })
+}
+
+const verbs: Partial<Record<ActionType, string>> = {
+  done: "Marked done",
+  undone: "Moved to inbox",
+  trash: "Trashed",
+  star: "Starred",
+  unstar: "Unstarred",
+  unread: "Marked unread",
+  read: "Marked read",
+  label: "Labeled",
+  snooze: "Reminder set",
+}
+
+export async function act(type: ActionType, options: { silent?: boolean; ids?: string[]; label?: string; until?: number } = {}) {
+  const ids = options.ids ?? targets()
+  if (!ids.length) return
+  const action: Action = { type, threadIds: ids, label: options.label, until: options.until }
+  const wasOpen = state.openId
+  applyLocal(ids.flatMap((id) => findThread(id) ?? []).map((t) => applyAction(t, action)))
+  setState("selected", [])
+  if (wasOpen && !visible().some((t) => t.id === wasOpen)) {
+    const next = visible()[state.cursor]
+    setState("openId", next ? next.id : null)
+    if (next) {
+      void ensureDetail(next.id)
+      markReadOnOpen()
+    }
+  }
+  const result = await client.act(action).catch((error: Error) => {
+    showToast(`Failed: ${error.message}`)
+    void loadView(state.view)
+    return null
+  })
+  if (!result || options.silent) return
+  lastUndo = result.undoId
+  showToast(`${verbs[type] ?? "Done"}${ids.length > 1 ? ` · ${ids.length} conversations` : ""}`, result.undoId)
+}
+
+export async function undo() {
+  if (!lastUndo) return showToast("Nothing to undo")
+  const id = lastUndo
+  lastUndo = null
+  const result = await client.undo(id).catch(() => null)
+  if (!result) return showToast("Nothing to undo")
+  applyLocal(result.threads)
+  showToast("Undone")
+}
+
+export function toggle(on: ActionType, off: ActionType, flag: (t: Thread) => boolean) {
+  const ids = targets()
+  const first = findThread(ids[0] ?? "")
+  if (!first) return
+  void act(flag(first) ? off : on, { ids })
+}
+
+function findThread(id: string) {
+  return visible().find((t) => t.id === id) ?? state.details[id] ?? null
+}
+
+// Merge threads into the visible list: keep the cursor on the same row index (Superhuman
+// behaviour: archiving moves you to the next conversation) and re-sort inserted threads.
+function applyLocal(updated: Thread[]) {
+  batch(() => {
+    updated.forEach((thread) => {
+      if (state.details[thread.id]) setState("details", thread.id, (d) => ({ ...d, ...thread, messages: d.messages }))
+      listCache.forEach((list, view) => listCache.set(view, merge(list, thread, view)))
+      if (state.search) {
+        setState("search", "threads", (list) => list.map((t) => (t.id === thread.id ? thread : t)))
+        return
+      }
+      setState("threads", (list) => merge(list, thread, state.view))
+    })
+    const length = visible().length
+    if (state.cursor >= length) setState("cursor", Math.max(0, length - 1))
+    setState("counts", recount())
+  })
+}
+
+function merge(list: Thread[], thread: Thread, view: View) {
+  const index = list.findIndex((t) => t.id === thread.id)
+  const belongs = threadInView(thread, view)
+  if (index >= 0 && !belongs) return list.filter((t) => t.id !== thread.id)
+  if (index >= 0) return list.map((t) => (t.id === thread.id ? thread : t))
+  if (!belongs) return list
+  const at = list.findIndex((t) => t.lastDate < thread.lastDate)
+  return at < 0 ? [...list, thread] : [...list.slice(0, at), thread, ...list.slice(at)]
+}
+
+function recount() {
+  return { ...state.counts, ...Object.fromEntries([...listCache].map(([view, list]) => [view, list.length])) }
+}
+
+function onEvent(event: Parameters<Parameters<typeof client.subscribe>[0]>[0]) {
+  if (event.type === "sync.status") return setState("sync", event.status)
+  if (event.type === "thread.updated") {
+    if (state.details[event.thread.id] && state.details[event.thread.id]!.messageCount !== event.thread.messageCount)
+      setState(produce((s) => delete s.details[event.thread.id]))
+    return applyLocal([event.thread])
+  }
+}
+
+export async function runSearch(query: string) {
+  if (!query.trim()) return setState("search", { query, threads: [] })
+  const result = await client.search(query)
+  if (state.search?.query !== undefined) setState({ search: { query, threads: result.threads }, cursor: 0 })
+}
+
+export function startSearch() {
+  batch(() => setState({ search: { query: "", threads: [] }, cursor: 0, openId: null }))
+}
+
+export function endSearch() {
+  batch(() => setState({ search: null, cursor: 0, openId: null }))
+}
+
+export function setOverlay(overlay: Overlay) {
+  setState({ overlay, answer: overlay === "ask" ? null : state.answer })
+}
+
+export function showToast(text: string, undoId?: string) {
+  clearTimeout(toastTimer)
+  setState("toast", { text, undoId })
+  toastTimer = setTimeout(() => setState("toast", null), 4000)
+}
+
+export async function startCompose(kind: "new" | "reply" | "replyAll" | "forward") {
+  if (kind === "new") return setState("compose", { threadId: null, to: "", cc: "", subject: "", body: "" })
+  const id = state.openId ?? current()?.id
+  if (!id) return
+  const detail = await ensureDetail(id)
+  const last = detail.messages.at(-1)!
+  const me = state.account.email
+  const replyTo = last.from.email === me ? last.to : [last.from]
+  const everyone = [...replyTo, ...last.to, ...last.cc].filter((a, i, all) => a.email !== me && all.findIndex((b) => b.email === a.email) === i)
+  const quote = `\n\nOn ${new Date(last.date).toLocaleString()}, ${last.from.name || last.from.email} wrote:\n${last.body.replace(/^/gm, "> ")}`
+  const subject = detail.subject.replace(/^(re|fwd):\s*/i, "")
+  setState("compose", {
+    threadId: kind === "forward" ? null : detail.id,
+    to: kind === "forward" ? "" : (kind === "replyAll" ? everyone : replyTo).map((a) => a.email).join(", "),
+    cc: "",
+    subject: `${kind === "forward" ? "Fwd" : "Re"}: ${subject}`,
+    body: kind === "forward" ? quote : "",
+  })
+}
+
+export function updateCompose(patch: Partial<ComposeState>) {
+  setState("compose", (c) => (c ? { ...c, ...patch } : c))
+}
+
+export function closeCompose() {
+  setState("compose", null)
+}
+
+export async function sendCompose() {
+  const compose = state.compose
+  if (!compose) return
+  const split = (value: string) => value.split(/[,;\s]+/).filter(Boolean)
+  const draft: Draft = { threadId: compose.threadId, to: split(compose.to).map((email) => ({ name: "", email })), cc: split(compose.cc).map((email) => ({ name: "", email })), subject: compose.subject, body: compose.body }
+  if (!draft.to.length) return showToast("Add a recipient")
+  setState("compose", null)
+  await client.send(draft).then(
+    () => showToast("Sent"),
+    (error: Error) => {
+      setState("compose", compose)
+      showToast(`Send failed: ${error.message}`)
+    },
+  )
+}
+
+export async function ask(prompt: string) {
+  setState("answer", "Thinking…")
+  const result = await client.ask(prompt, state.openId ?? undefined).catch((error: Error) => ({ answer: error.message }))
+  setState("answer", result.answer)
+}
+
+export function snoozeOptions(now = new Date()) {
+  const at = (days: number, hour: number) => {
+    const d = new Date(now)
+    d.setDate(d.getDate() + days)
+    d.setHours(hour, 0, 0, 0)
+    return d.getTime()
+  }
+  const saturday = (6 - now.getDay() + 7) % 7 || 7
+  const monday = (1 - now.getDay() + 7) % 7 || 7
+  return [
+    { label: "Later today", until: now.getTime() + 3 * 3_600_000 },
+    { label: "Tomorrow", until: at(1, 8) },
+    { label: "This weekend", until: at(saturday, 8) },
+    { label: "Next week", until: at(monday, 8) },
+  ]
+}

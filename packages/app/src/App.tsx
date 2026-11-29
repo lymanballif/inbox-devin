@@ -1,0 +1,480 @@
+import { createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js"
+import type { Thread } from "@inbox/schema"
+import { commands, formatKey, handleKey } from "./commands.ts"
+import * as s from "./state.ts"
+
+const ROW = 34
+
+export function App() {
+  onMount(() => {
+    void s.boot()
+    window.addEventListener("keydown", handleKey)
+    onCleanup(() => window.removeEventListener("keydown", handleKey))
+  })
+  return (
+    <div class="app">
+      <main class="main">
+        <Header />
+        <Show when={s.state.openId} fallback={<List />}>
+          <ThreadView />
+        </Show>
+      </main>
+      <Side />
+      <Show when={s.state.compose}>
+        <Compose />
+      </Show>
+      <Show when={s.state.overlay === "palette"}>
+        <Palette />
+      </Show>
+      <Show when={s.state.overlay === "help"}>
+        <Help />
+      </Show>
+      <Show when={s.state.overlay === "snooze"}>
+        <Snooze />
+      </Show>
+      <Show when={s.state.overlay === "label"}>
+        <Prompt title="Add label" placeholder="Label name" onSubmit={(label) => void s.act("label", { label })} />
+      </Show>
+      <Show when={s.state.overlay === "ask"}>
+        <Ask />
+      </Show>
+      <Show when={s.state.toast}>
+        {(toast) => (
+          <div class="toast" data-testid="toast">
+            {toast().text}
+            <Show when={toast().undoId}>
+              <button onClick={() => void s.undo()}>
+                Undo <kbd>Z</kbd>
+              </button>
+            </Show>
+          </div>
+        )}
+      </Show>
+    </div>
+  )
+}
+
+function Header() {
+  let input: HTMLInputElement | undefined
+  return (
+    <header class="header">
+      <Show
+        when={s.state.search}
+        fallback={
+          <nav class="splits">
+            <button class="icon" title="Command palette (⌘K)" onClick={() => s.setOverlay("palette")}>
+              ☰
+            </button>
+            <For each={s.state.view === "important" || s.state.view === "other" ? s.splits : [s.state.view]}>
+              {(view) => (
+                <button class="split" classList={{ active: s.state.view === view }} onClick={() => void s.loadView(view)}>
+                  {s.viewNames[view]} <span class="count">{s.state.counts[view]}</span>
+                </button>
+              )}
+            </For>
+          </nav>
+        }
+      >
+        <input
+          ref={(el) => {
+            input = el
+            queueMicrotask(() => el.focus())
+          }}
+          class="search"
+          placeholder="Search mail"
+          data-testid="search"
+          value={s.state.search?.query ?? ""}
+          onInput={(e) => void s.runSearch(e.currentTarget.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") s.endSearch()
+            if (e.key === "Enter" || e.key === "ArrowDown") {
+              e.preventDefault()
+              input?.blur()
+            }
+          }}
+        />
+      </Show>
+      <div class="tools">
+        <span class={`sync ${s.state.sync.state}`} title={`${s.state.sync.state}${s.state.sync.pending ? ` · ${s.state.sync.pending} pending` : ""}`} />
+        <button class="icon" title="Search (/)" onClick={s.startSearch}>
+          ⌕
+        </button>
+        <button class="icon" title="Compose (C)" onClick={() => void s.startCompose("new")}>
+          ✎
+        </button>
+      </div>
+    </header>
+  )
+}
+
+type Item = { kind: "header"; label: string } | { kind: "thread"; thread: Thread; index: number }
+
+function groupLabel(date: number) {
+  const now = new Date()
+  const start = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
+  if (date >= start) return "Today"
+  if (date >= start - 86_400_000) return "Yesterday"
+  if (date >= new Date(now.getFullYear(), now.getMonth(), 1).getTime()) return "Earlier this month"
+  return new Date(date).toLocaleDateString(undefined, { month: "long", year: "numeric" })
+}
+
+function List() {
+  const [scroll, setScroll] = createSignal(0)
+  const [height, setHeight] = createSignal(800)
+  let el: HTMLDivElement | undefined
+  const items = createMemo(() => {
+    const out: Item[] = []
+    let last = ""
+    s.visible().forEach((thread, index) => {
+      const label = groupLabel(thread.lastDate)
+      if (label !== last) out.push({ kind: "header", label })
+      last = label
+      out.push({ kind: "thread", thread, index })
+    })
+    return out
+  })
+  const rowOf = createMemo(() => {
+    const map = new Map<number, number>()
+    items().forEach((item, row) => item.kind === "thread" && map.set(item.index, row))
+    return map
+  })
+  const windowed = createMemo(() => {
+    const first = Math.max(0, Math.floor(scroll() / ROW) - 10)
+    const last = Math.min(items().length, Math.ceil((scroll() + height()) / ROW) + 10)
+    return items().slice(first, last).map((item, i) => ({ item, row: first + i }))
+  })
+  onMount(() => {
+    const observer = new ResizeObserver(() => setHeight(el!.clientHeight))
+    observer.observe(el!)
+    onCleanup(() => observer.disconnect())
+  })
+  createMemo(() => {
+    const row = rowOf().get(s.state.cursor)
+    if (row === undefined || !el) return
+    const top = row * ROW
+    if (top < el.scrollTop + ROW) el.scrollTop = Math.max(0, top - ROW)
+    else if (top + ROW > el.scrollTop + el.clientHeight) el.scrollTop = top + ROW * 2 - el.clientHeight
+  })
+  return (
+    <div class="list" ref={el} onScroll={(e) => setScroll(e.currentTarget.scrollTop)} data-testid="list">
+      <Show when={s.visible().length === 0}>
+        <div class="empty">{s.state.search ? (s.state.search.query ? "No results" : "Type to search") : "Inbox zero. Nice."}</div>
+      </Show>
+      <div style={{ height: `${items().length * ROW}px`, position: "relative" }}>
+        <For each={windowed()}>
+          {(entry) => {
+            const item = entry.item
+            if (item.kind === "header")
+              return (
+                <div class="group" style={{ top: `${entry.row * ROW}px` }}>
+                  {item.label}
+                </div>
+              )
+            return <Row thread={item.thread} index={item.index} top={entry.row * ROW} />
+          }}
+        </For>
+      </div>
+    </div>
+  )
+}
+
+function Row(props: { thread: Thread; index: number; top: number }) {
+  const t = () => props.thread
+  const names = () => {
+    const me = s.state.account.email
+    const list = t().participants.map((p) => (p.email === me ? "me" : p.name.split(" ")[0] || p.email))
+    return t().participants.length === 1 ? t().participants[0]!.name || t().participants[0]!.email : list.join(", ")
+  }
+  return (
+    <div
+      class="row"
+      data-testid="row"
+      data-id={t().id}
+      classList={{ cursor: s.state.cursor === props.index, unread: t().unread, selected: s.state.selected.includes(t().id) }}
+      style={{ top: `${props.top}px` }}
+      onMouseMove={() => s.state.cursor !== props.index && s.setCursor(props.index)}
+      onClick={() => s.open(props.index)}
+    >
+      <span class="dot" />
+      <span class="from">
+        {names()}
+        <Show when={t().messageCount > 1}>
+          <span class="n">{t().messageCount}</span>
+        </Show>
+      </span>
+      <span class="subject">
+        {t().subject}
+        <span class="snippet">{t().snippet}</span>
+      </span>
+      <span class="flags">
+        <Show when={t().hasAttachment}>⌁</Show>
+        <Show when={t().starred}>★</Show>
+        <For each={t().labels}>{(label) => <span class="label">{label}</span>}</For>
+      </span>
+      <span class="date">{formatDate(t().lastDate)}</span>
+    </div>
+  )
+}
+
+function ThreadView() {
+  const detail = () => (s.state.openId ? s.state.details[s.state.openId] : undefined)
+  return (
+    <div class="thread" data-testid="thread">
+      <Show when={detail()} fallback={<div class="empty">Loading…</div>}>
+        {(d) => (
+          <>
+            <h1>
+              {d().subject}
+              <Show when={d().starred}>
+                <span class="star">★</span>
+              </Show>
+              <For each={d().labels}>{(label) => <span class="label">{label}</span>}</For>
+            </h1>
+            <For each={d().messages}>
+              {(m) => (
+                <article class="message">
+                  <div class="meta">
+                    <strong>{m.from.name || m.from.email}</strong>
+                    <span>to {m.to.map((a) => a.name || a.email).join(", ")}</span>
+                    <time>{new Date(m.date).toLocaleString()}</time>
+                  </div>
+                  <div class="body">{m.body}</div>
+                </article>
+              )}
+            </For>
+            <div class="hint">
+              <kbd>↵</kbd> reply all · <kbd>R</kbd> reply · <kbd>F</kbd> forward · <kbd>E</kbd> done · <kbd>Esc</kbd> back
+            </div>
+          </>
+        )}
+      </Show>
+    </div>
+  )
+}
+
+function Side() {
+  const thread = () => (s.state.openId ? s.state.details[s.state.openId] : s.current())
+  const person = () => {
+    const t = thread()
+    if (!t) return null
+    return t.participants.find((p) => p.email !== s.state.account.email) ?? t.participants[0]
+  }
+  return (
+    <aside class="side">
+      <Show when={person()}>
+        {(p) => (
+          <div class="person">
+            <strong>{p().name}</strong>
+            <span>{p().email}</span>
+          </div>
+        )}
+      </Show>
+      <div class="account">
+        <span>{s.state.account.email}</span>
+        <button class="icon" title="Keyboard shortcuts (?)" onClick={() => s.setOverlay("help")}>
+          ?
+        </button>
+      </div>
+    </aside>
+  )
+}
+
+function Compose() {
+  const c = () => s.state.compose!
+  const keys = (e: KeyboardEvent) => {
+    if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+      e.preventDefault()
+      void s.sendCompose()
+    }
+    if (e.key === "Escape") s.closeCompose()
+  }
+  return (
+    <div class="compose" data-testid="compose" onKeyDown={keys}>
+      <input placeholder="To" value={c().to} onInput={(e) => s.updateCompose({ to: e.currentTarget.value })} ref={(el) => !c().to && queueMicrotask(() => el.focus())} />
+      <input placeholder="Cc" value={c().cc} onInput={(e) => s.updateCompose({ cc: e.currentTarget.value })} />
+      <input placeholder="Subject" value={c().subject} onInput={(e) => s.updateCompose({ subject: e.currentTarget.value })} />
+      <textarea placeholder="Write…" value={c().body} onInput={(e) => s.updateCompose({ body: e.currentTarget.value })} ref={(el) => c().to && queueMicrotask(() => { el.focus(); el.setSelectionRange(0, 0) })} />
+      <div class="actions">
+        <button onClick={() => void s.sendCompose()}>
+          Send <kbd>{formatKey("mod+Enter")}</kbd>
+        </button>
+        <button class="ghost" onClick={s.closeCompose}>
+          Discard <kbd>Esc</kbd>
+        </button>
+      </div>
+    </div>
+  )
+}
+
+function Modal(props: { children: unknown; class?: string }) {
+  return (
+    <div class="backdrop" onClick={(e) => e.target === e.currentTarget && s.setOverlay(null)}>
+      <div class={`modal ${props.class ?? ""}`}>{props.children as never}</div>
+    </div>
+  )
+}
+
+function Palette() {
+  const [query, setQuery] = createSignal("")
+  const [index, setIndex] = createSignal(0)
+  const matches = createMemo(() => {
+    const q = query().toLowerCase()
+    return commands.filter((c) => c.id !== "palette" && fuzzy(c.title.toLowerCase(), q))
+  })
+  const run = (i: number) => {
+    const command = matches()[i]
+    s.setOverlay(null)
+    command?.run()
+  }
+  return (
+    <Modal class="palette">
+      <input
+        data-testid="palette"
+        placeholder="Type a command"
+        ref={(el) => queueMicrotask(() => el.focus())}
+        onInput={(e) => {
+          setQuery(e.currentTarget.value)
+          setIndex(0)
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") s.setOverlay(null)
+          if (e.key === "ArrowDown" || (e.ctrlKey && e.key === "n")) setIndex((i) => Math.min(matches().length - 1, i + 1))
+          if (e.key === "ArrowUp" || (e.ctrlKey && e.key === "p")) setIndex((i) => Math.max(0, i - 1))
+          if (e.key === "Enter") run(index())
+          if (["ArrowDown", "ArrowUp", "Enter"].includes(e.key)) e.preventDefault()
+        }}
+      />
+      <ul>
+        <For each={matches()}>
+          {(c, i) => (
+            <li classList={{ active: i() === index() }} onMouseMove={() => setIndex(i())} onClick={() => run(i())}>
+              {c.title}
+              <span class="keys">{c.keys.slice(0, 1).map(formatKey).join(" ")}</span>
+            </li>
+          )}
+        </For>
+      </ul>
+    </Modal>
+  )
+}
+
+function fuzzy(text: string, query: string) {
+  let at = 0
+  for (const ch of query) {
+    at = text.indexOf(ch, at)
+    if (at < 0) return false
+    at++
+  }
+  return true
+}
+
+function Help() {
+  const groups = [...new Set(commands.map((c) => c.group))]
+  return (
+    <Modal class="help">
+      <div onKeyDown={(e) => e.key === "Escape" && s.setOverlay(null)} tabindex="-1" ref={(el) => queueMicrotask(() => el.focus())}>
+        <h2>Keyboard shortcuts</h2>
+        <div class="columns">
+          <For each={groups}>
+            {(group) => (
+              <section>
+                <h3>{group}</h3>
+                <For each={commands.filter((c) => c.group === group)}>
+                  {(c) => (
+                    <div class="shortcut">
+                      <span>{c.title}</span>
+                      <span>
+                        <For each={c.keys}>{(k) => <kbd>{formatKey(k)}</kbd>}</For>
+                      </span>
+                    </div>
+                  )}
+                </For>
+              </section>
+            )}
+          </For>
+        </div>
+      </div>
+    </Modal>
+  )
+}
+
+function Snooze() {
+  const options = s.snoozeOptions()
+  const pick = (until: number) => {
+    s.setOverlay(null)
+    void s.act("snooze", { until })
+  }
+  return (
+    <Modal class="palette">
+      <div
+        tabindex="-1"
+        data-testid="snooze"
+        ref={(el) => queueMicrotask(() => el.focus())}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") s.setOverlay(null)
+          const option = options[Number(e.key) - 1]
+          if (option) pick(option.until)
+        }}
+      >
+        <h2>Remind me</h2>
+        <ul>
+          <For each={options}>
+            {(o, i) => (
+              <li onClick={() => pick(o.until)}>
+                {o.label}
+                <span class="keys">
+                  {new Date(o.until).toLocaleString(undefined, { weekday: "short", hour: "numeric", minute: "2-digit" })} <kbd>{i() + 1}</kbd>
+                </span>
+              </li>
+            )}
+          </For>
+        </ul>
+      </div>
+    </Modal>
+  )
+}
+
+function Prompt(props: { title: string; placeholder: string; onSubmit: (value: string) => void }) {
+  return (
+    <Modal class="palette">
+      <input
+        placeholder={props.placeholder}
+        ref={(el) => queueMicrotask(() => el.focus())}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") s.setOverlay(null)
+          if (e.key === "Enter" && e.currentTarget.value.trim()) {
+            const value = e.currentTarget.value.trim()
+            s.setOverlay(null)
+            props.onSubmit(value)
+          }
+        }}
+      />
+    </Modal>
+  )
+}
+
+function Ask() {
+  return (
+    <Modal class="palette">
+      <input
+        placeholder={s.state.openId ? "Ask about this conversation…" : "Ask about your inbox…"}
+        ref={(el) => queueMicrotask(() => el.focus())}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") s.setOverlay(null)
+          if (e.key === "Enter" && e.currentTarget.value.trim()) void s.ask(e.currentTarget.value.trim())
+        }}
+      />
+      <Show when={s.state.answer}>
+        <div class="answer">{s.state.answer}</div>
+      </Show>
+    </Modal>
+  )
+}
+
+function formatDate(date: number) {
+  const d = new Date(date)
+  const now = new Date()
+  if (d.toDateString() === now.toDateString()) return d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })
+  if (now.getTime() - date < 6 * 86_400_000) return d.toLocaleDateString(undefined, { weekday: "short" })
+  return d.toLocaleDateString(undefined, { month: "short", day: "numeric" })
+}

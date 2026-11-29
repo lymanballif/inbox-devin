@@ -10,7 +10,7 @@
   "dependencies": {
     "@inbox/client": "workspace:*",
     "@inbox/schema": "workspace:*",
-    "solid-js": "1.9.7"
+    "solid-js": "1.9.10"
   },
   "devDependencies": {
     "@playwright/test": "1.53.1",
