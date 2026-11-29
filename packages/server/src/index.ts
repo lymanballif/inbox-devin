@@ -116,6 +116,12 @@ if (method === "GET" && path === "/api/threads") {
     const email = decodeURIComponent(path.slice("/api/contacts/".length, -"/threads".length))
     return json({ threads: inbox.store.threadsWithContact(email) })
   }
+  if (method === "GET" && path === "/api/signature") return json({ signature: inbox.store.meta("signature") ?? "" })
+  if (method === "PUT" && path === "/api/signature") {
+    const body = (await request.json()) as { signature?: unknown }
+    inbox.store.setMeta("signature", typeof body.signature === "string" ? body.signature.slice(0, 2000) : "")
+    return json({ ok: true })
+  }
   if (method === "GET" && path === "/api/snippets") return json({ snippets: inbox.store.snippets() })
   if (method === "POST" && path === "/api/snippets") {
     const body = (await request.json()) as { shortcut?: string; title?: string; subject?: string; body?: string }

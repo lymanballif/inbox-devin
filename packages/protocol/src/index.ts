@@ -25,6 +25,8 @@ export type Api = {
   "POST /api/rules/split": { body: { email: string; important: boolean }; response: { rule: SplitRule; reclassified: number } }
   "GET /api/contacts": { query: { q: string }; response: { contacts: { email: string; name: string }[] } }
   "GET /api/contacts/:email/threads": { response: { threads: Thread[] } }
+  "GET /api/signature": { response: { signature: string } }
+  "PUT /api/signature": { response: { ok: true } }
   "GET /api/snippets": { response: { snippets: Snippet[] } }
   "POST /api/snippets": { body: { shortcut: string; title: string; subject: string; body: string }; response: { snippet: Snippet } }
   "DELETE /api/snippets/:id": { response: { ok: true } }

@@ -38,6 +38,8 @@ export function createClient(base = "") {
     teachSplit: (email: string, important: boolean) => post<Response<"POST /api/rules/split">>("/api/rules/split", { email, important }),
     contacts: (q: string) => request<Response<"GET /api/contacts">>(`/api/contacts?q=${encodeURIComponent(q)}`),
     contactThreads: (email: string) => request<Response<"GET /api/contacts/:email/threads">>(`/api/contacts/${encodeURIComponent(email)}/threads`),
+    signature: () => request<Response<"GET /api/signature">>("/api/signature"),
+    saveSignature: (signature: string) => request<Response<"PUT /api/signature">>("/api/signature", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ signature }) }),
     snippets: () => request<Response<"GET /api/snippets">>("/api/snippets"),
     saveSnippet: (snippet: { shortcut: string; title: string; subject: string; body: string }) => post<Response<"POST /api/snippets">>("/api/snippets", snippet),
     deleteSnippet: (id: string) => request<Response<"DELETE /api/snippets/:id">>(`/api/snippets/${encodeURIComponent(id)}`, { method: "DELETE" }),

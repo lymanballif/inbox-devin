@@ -48,7 +48,10 @@ export function App() {
       <Show when={s.state.overlay === "briefing"}>
         <Briefing />
       </Show>
-      <Show when={s.state.overlay === "snippets"}>
+      <Show when={s.state.overlay === "signature"}>
+          <Signature />
+        </Show>
+        <Show when={s.state.overlay === "snippets"}>
         <Snippets />
       </Show>
       <Show when={s.state.sidebar}>
@@ -813,6 +816,33 @@ function Briefing() {
             </>
           )}
         </Show>
+      </div>
+    </Modal>
+  )
+}
+
+function Signature() {
+  let area: HTMLTextAreaElement | undefined
+  return (
+    <Modal class="palette">
+      <div tabindex="-1" data-testid="signature-editor" ref={(el) => queueMicrotask(() => area?.focus())}>
+        <h2>Signature</h2>
+        <textarea
+          ref={area}
+          rows={5}
+          style={{ width: "100%" }}
+          value={s.state.signature}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") s.setOverlay(null)
+            if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) void s.saveSignature(area?.value ?? "")
+          }}
+        />
+        <div class="actions">
+          <button onClick={() => void s.saveSignature(area?.value ?? "")}>
+            Save <kbd>{formatKey("mod+Enter")}</kbd>
+          </button>
+          <button class="ghost" onClick={() => s.setOverlay(null)}>Cancel</button>
+        </div>
       </div>
     </Modal>
   )

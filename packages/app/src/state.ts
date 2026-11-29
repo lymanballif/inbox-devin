@@ -6,7 +6,7 @@ import { applyAction, threadInView, views } from "@inbox/schema"
 
 export const client = createClient()
 
-export type Overlay = "palette" | "help" | "snooze" | "label" | "ask" | "drafts" | "pair" | "briefing" | "snippets" | null
+export type Overlay = "palette" | "help" | "snooze" | "label" | "ask" | "drafts" | "pair" | "briefing" | "snippets" | "signature" | null
 export type ComposeState = { threadId: string | null; to: string; cc: string; subject: string; body: string; draftId?: string; attachments?: { filename: string; mimeType: string; dataBase64: string }[] }
 
 export const splits: View[] = ["important", "other"]
@@ -46,6 +46,7 @@ const [state, setState] = createStore({
   snippetList: [] as import("@inbox/schema").Snippet[],
   undoableSend: null as { id: string; expiresAt: number; at: number; draft: Draft } | null,
   accountFilter: null as string | null,
+  signature: "",
 })
 
 export { state }
@@ -64,6 +65,7 @@ export const current = () => visible()[state.cursor]
 export const targets = () => (state.selected.length ? state.selected : state.openId ? [state.openId] : current() ? [current()!.id] : [])
 
 export async function boot() {
+  void loadSignature()
   client.subscribe(
     onEvent,
     () => {
@@ -378,7 +380,8 @@ export function showToast(text: string, undoId?: string) {
 
 export async function startCompose(kind: "new" | "reply" | "replyAll" | "forward") {
   if (state.compose) return
-  if (kind === "new") return setState("compose", { threadId: null, to: "", cc: "", subject: "", body: "" })
+  const signature = state.signature ? `\n\n${state.signature}` : ""
+  if (kind === "new") return setState("compose", { threadId: null, to: "", cc: "", subject: "", body: signature ? signature.slice(2) : "" })
   const id = state.openId ?? current()?.id
   if (!id) return
   const detail = await ensureDetail(id)
@@ -393,7 +396,7 @@ export async function startCompose(kind: "new" | "reply" | "replyAll" | "forward
     to: kind === "forward" ? "" : (kind === "replyAll" ? everyone : replyTo).map((a) => a.email).join(", "),
     cc: "",
     subject: `${kind === "forward" ? "Fwd" : "Re"}: ${subject}`,
-    body: kind === "forward" ? quote : "",
+    body: kind === "forward" ? signature + quote : (signature ? signature.slice(2) : ""),
   })
 }
 
@@ -530,6 +533,17 @@ export function removeAttachment(index: number) {
   const compose = state.compose
   if (!compose?.attachments) return
   updateCompose({ attachments: compose.attachments.filter((_, i) => i !== index) })
+}
+
+export async function loadSignature() {
+  state.signature = (await client.signature().catch(() => ({ signature: "" }))).signature
+}
+
+export async function saveSignature(signature: string) {
+  await client.saveSignature(signature)
+  state.signature = signature
+  setOverlay(null)
+  showToast("Signature saved")
 }
 
 export function filterAccount(index: number | null) {

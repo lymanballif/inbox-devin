@@ -34,6 +34,7 @@ export const commands: Command[] = [
   { id: "snippets", title: "Insert snippet", keys: [], scope: "global", group: "Compose", run: () => void s.openSnippets() },
   { id: "saveSnippet", title: "Save composer as snippet", keys: [], scope: "global", group: "Compose", run: () => void s.createSnippetFromComposer() },
   { id: "sidebar", title: "Contact sidebar", keys: ["i"], scope: "mail", group: "Navigate", run: () => void s.toggleSidebar() },
+  { id: "signature", title: "Edit signature", keys: [], scope: "mail", group: "Actions", run: () => s.setOverlay("signature") },
   { id: "allAccounts", title: "All accounts", keys: ["0"], scope: "list", group: "Navigate", run: () => s.filterAccount(null) },
   { id: "account1", title: "First account", keys: ["1"], scope: "list", group: "Navigate", run: () => s.filterAccount(0) },
   { id: "account2", title: "Second account", keys: ["2"], scope: "list", group: "Navigate", run: () => s.filterAccount(1) },
