@@ -24,9 +24,15 @@ const xml = (value: string) => value.replace(/&/g, "&amp;").replace(/</g, "&lt;"
 
 // Carry the install-time INBOX_* configuration into the agent: without it the service
 // silently falls back to defaults (e.g. a custom INBOX_DB would open the wrong mailbox).
+// Path values are resolved against the installer's cwd — the service's working directory
+// is the repository root, so a relative path would otherwise point somewhere else.
+const PATH_KEYS = new Set(["INBOX_DB", "INBOX_TLS_CERT", "INBOX_TLS_KEY"])
 const passthrough = Object.entries(process.env)
   .filter(([key, value]) => key.startsWith("INBOX_") && value !== undefined && !["INBOX_HOME", "INBOX_HOST"].includes(key))
-  .map(([key, value]) => `    <key>${xml(key)}</key>\n    <string>${xml(value!)}</string>`)
+  .map(([key, value]) => {
+    const carried = PATH_KEYS.has(key) ? resolve(value!) : value!
+    return `    <key>${xml(key)}</key>\n    <string>${xml(carried)}</string>`
+  })
   .join("\n")
 
 const plist = `<?xml version="1.0" encoding="UTF-8"?>
