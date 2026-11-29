@@ -75,6 +75,7 @@ export function handleKey(event: KeyboardEvent) {
   const target = event.target as HTMLElement
   const typing = target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName)
   if (typing || s.state.overlay || s.state.compose || event.altKey) return
+  if (["Shift", "Control", "Meta", "Alt", "CapsLock"].includes(event.key)) return
   const id = keyId(event)
   const sequence = pending ? `${pending} ${id}` : id
   pending = null

@@ -1,5 +1,5 @@
 import { batch } from "solid-js"
-import { createStore, produce } from "solid-js/store"
+import { createStore } from "solid-js/store"
 import { createClient } from "@inbox/client"
 import type { Action, ActionType, Address, Draft, SyncStatus, Thread, ThreadDetail, View } from "@inbox/schema"
 import { applyAction, threadInView, views } from "@inbox/schema"
@@ -207,10 +207,7 @@ function applyLocal(updated: Thread[]) {
     updated.forEach((thread) => {
       if (state.details[thread.id]) setState("details", thread.id, (d) => ({ ...d, ...thread, messages: d.messages }))
       listCache.forEach((list, view) => listCache.set(view, merge(list, thread, view)))
-      if (state.search) {
-        setState("search", "threads", (list) => list.map((t) => (t.id === thread.id ? thread : t)))
-        return
-      }
+      if (state.search) setState("search", "threads", (list) => list.map((t) => (t.id === thread.id ? thread : t)))
       setState("threads", (list) => merge(list, thread, state.view))
     })
     const length = visible().length
@@ -236,8 +233,9 @@ function recount() {
 function onEvent(event: Parameters<Parameters<typeof client.subscribe>[0]>[0]) {
   if (event.type === "sync.status") return setState("sync", event.status)
   if (event.type === "thread.updated") {
-    if (state.details[event.thread.id] && state.details[event.thread.id]!.messageCount !== event.thread.messageCount)
-      setState(produce((s) => delete s.details[event.thread.id]))
+    const id = event.thread.id
+    if (state.details[id] && state.details[id]!.messageCount !== event.thread.messageCount)
+      void client.thread(id).then((detail) => setState("details", id, detail))
     return applyLocal([event.thread])
   }
 }
@@ -249,11 +247,11 @@ export async function runSearch(query: string) {
 }
 
 export function startSearch() {
-  batch(() => setState({ search: { query: "", threads: [] }, cursor: 0, openId: null }))
+  batch(() => setState({ search: { query: "", threads: [] }, cursor: 0, openId: null, selected: [] }))
 }
 
 export function endSearch() {
-  batch(() => setState({ search: null, cursor: 0, openId: null }))
+  batch(() => setState({ search: null, cursor: 0, openId: null, selected: [] }))
 }
 
 export function setOverlay(overlay: Overlay) {
@@ -267,6 +265,7 @@ export function showToast(text: string, undoId?: string) {
 }
 
 export async function startCompose(kind: "new" | "reply" | "replyAll" | "forward") {
+  if (state.compose) return
   if (kind === "new") return setState("compose", { threadId: null, to: "", cc: "", subject: "", body: "" })
   const id = state.openId ?? current()?.id
   if (!id) return

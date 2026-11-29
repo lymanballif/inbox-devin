@@ -96,7 +96,7 @@ function Header() {
       </Show>
       <div class="tools">
         <span class={`sync ${s.state.sync.state}`} title={`${s.state.sync.state}${s.state.sync.pending ? ` · ${s.state.sync.pending} pending` : ""}`} />
-        <button class="icon" title="Search (/)" onClick={s.startSearch}>
+        <button class="icon" title="Search (/)" onClick={() => (s.state.search ? s.endSearch() : s.startSearch())}>
           ⌕
         </button>
         <button class="icon" title="Compose (C)" onClick={() => void s.startCompose("new")}>

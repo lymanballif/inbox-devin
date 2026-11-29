@@ -66,3 +66,13 @@ test("r replies and Cmd+Enter sends", async ({ page }) => {
   await expect(compose).toHaveCount(0)
   await expect(page.getByTestId("toast")).toContainText(/sent/i)
 })
+
+test("g then Shift+# goes to Trash without trashing", async ({ page }) => {
+  const id = await cursor(page).getAttribute("data-id")
+  await page.keyboard.press("g")
+  await page.keyboard.down("Shift")
+  await page.keyboard.press("#")
+  await page.keyboard.up("Shift")
+  await expect(page.locator(".split.active")).toContainText("Trash")
+  await expect(page.locator(`.row[data-id="${id}"]`)).toHaveCount(0)
+})
