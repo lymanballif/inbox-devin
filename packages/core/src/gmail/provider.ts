@@ -215,7 +215,12 @@ export class GmailProvider implements Provider {
         ? { attachments: draft.attachments.map((a) => ({ filename: a.filename, mimeType: a.mimeType, data: Uint8Array.from(atob(a.dataBase64), (ch) => ch.charCodeAt(0)) })) }
         : {}),
     })
-    const encoded = btoa(String.fromCharCode(...new TextEncoder().encode(raw))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")
+    // Spread conversion overflows the argument stack around ~125k bytes; real
+    // attachments are far larger, so encode in chunks.
+    const bytes = new TextEncoder().encode(raw)
+    let binary = ""
+    for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192))
+    const encoded = btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")
     const response = await this.api<{ id: string; threadId: string }>("/messages/send", {
       method: "POST",
       body: JSON.stringify({ raw: encoded, ...(draft.threadId ? { threadId: draft.threadId } : {}) }),
