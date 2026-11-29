@@ -47,6 +47,12 @@ export function App() {
       <Show when={s.state.overlay === "briefing"}>
         <Briefing />
       </Show>
+      <Show when={s.state.overlay === "snippets"}>
+        <Snippets />
+      </Show>
+      <Show when={s.state.sidebar}>
+        <ContactSidebar />
+      </Show>
       <Show when={pendingChord()}>
         {(chord) => <div class="chord" data-testid="chord">{chord()} …</div>}
       </Show>
@@ -390,6 +396,9 @@ function Compose() {
         <button onClick={() => void s.sendCompose()}>
           Send <kbd>{formatKey("mod+Enter")}</kbd>
         </button>
+        <button class="ghost" data-testid="insert-snippet" onClick={() => void s.openSnippets()}>
+          Snippet
+        </button>
         <span class="send-later-wrap">
           <button class="ghost" data-testid="send-later" onClick={() => setSendLaterOpen((v) => !v)}>
             Send later
@@ -692,6 +701,66 @@ function Briefing() {
         </Show>
       </div>
     </Modal>
+  )
+}
+
+function Snippets() {
+  return (
+    <Modal class="palette">
+      <div
+        tabindex="-1"
+        data-testid="snippets"
+        ref={(el) => queueMicrotask(() => el.focus())}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") return s.setOverlay(null)
+          const snippet = s.state.snippetList[Number(e.key) - 1]
+          if (snippet) s.applySnippet(snippet.id)
+        }}
+      >
+        <h2>Insert snippet</h2>
+        <ul>
+          <For each={s.state.snippetList}>
+            {(snippet, i) => (
+              <li data-testid="snippet-item" onClick={() => s.applySnippet(snippet.id)}>
+                {snippet.title}
+                <span class="keys">
+                  ;{snippet.shortcut} <kbd>{i() + 1}</kbd>
+                </span>
+              </li>
+            )}
+          </For>
+        </ul>
+      </div>
+    </Modal>
+  )
+}
+
+function ContactSidebar() {
+  const open = (threadId: string) => s.openThreadById(threadId)
+  return (
+    <aside class="sidebar" data-testid="contact-sidebar">
+      <Show when={s.state.sidebarContact}>
+        {(contact) => (
+          <>
+            <div class="sidebar-head">
+              <strong>{contact().name || contact().email}</strong>
+              <span>{contact().email}</span>
+              <button class="ghost" onClick={() => s.toggleSidebar()}>×</button>
+            </div>
+            <div class="sidebar-threads">
+              <For each={s.state.sidebarThreads} fallback={<div class="empty">Loading…</div>}>
+                {(thread) => (
+                  <button class="sidebar-thread" onClick={() => open(thread.id)}>
+                    <span>{thread.subject || "(no subject)"}</span>
+                    <span class="sidebar-date">{new Date(thread.lastDate).toLocaleDateString()}</span>
+                  </button>
+                )}
+              </For>
+            </div>
+          </>
+        )}
+      </Show>
+    </aside>
   )
 }
 

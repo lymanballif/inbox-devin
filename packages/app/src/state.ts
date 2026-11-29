@@ -6,7 +6,7 @@ import { applyAction, threadInView, views } from "@inbox/schema"
 
 export const client = createClient()
 
-export type Overlay = "palette" | "help" | "snooze" | "label" | "ask" | "drafts" | "pair" | "briefing" | null
+export type Overlay = "palette" | "help" | "snooze" | "label" | "ask" | "drafts" | "pair" | "briefing" | "snippets" | null
 export type ComposeState = { threadId: string | null; to: string; cc: string; subject: string; body: string; draftId?: string }
 
 export const splits: View[] = ["important", "other"]
@@ -40,6 +40,10 @@ const [state, setState] = createStore({
   pluginCommands: [] as { id: string; title: string }[],
   pairing: null as { url: string; svg: string } | null,
   briefing: null as BriefingState | null,
+  sidebar: false,
+  sidebarThreads: [] as Thread[],
+  sidebarContact: null as { email: string; name: string } | null,
+  snippetList: [] as import("@inbox/schema").Snippet[],
 })
 
 export { state }
@@ -399,6 +403,45 @@ export async function insertSnippet() {
   const snippets = (await client.snippets().catch(() => null))?.snippets ?? []
   if (!snippets.length) return showToast("No snippets yet — create one from the palette")
   return snippets
+}
+
+export async function toggleSidebar() {
+  if (state.sidebar) {
+    setState({ sidebar: false, sidebarContact: null, sidebarThreads: [] })
+    return
+  }
+  const id = targets()[0]
+  const thread = (id ? findThread(id) : null) as Thread | null
+  const contact = thread?.participants.find((p) => p.email !== state.account?.email) ?? thread?.participants[0]
+  if (!contact) return showToast("No contact for this conversation")
+  setState({ sidebar: true, sidebarContact: { email: contact.email, name: contact.name }, sidebarThreads: [] })
+  const result = await client.contactThreads(contact.email).catch(() => null)
+  if (state.sidebarContact?.email === contact.email) setState("sidebarThreads", result?.threads ?? [])
+}
+
+export async function openSnippets() {
+  const snippets = (await client.snippets().catch(() => null))?.snippets ?? []
+  if (!snippets.length) return showToast("No snippets yet — create one from the palette")
+  setState("snippetList", snippets)
+  setOverlay("snippets")
+}
+
+export function applySnippet(id: string) {
+  const snippet = state.snippetList.find((snip) => snip.id === id)
+  const compose = state.compose
+  setOverlay(null)
+  if (!snippet || !compose) return
+  const firstName = (compose.to.split(/[,;\s]+/)[0] ?? "").split("@")[0] ?? ""
+  const body = snippet.body.replaceAll("{first_name}", firstName)
+  updateCompose({ body: compose.body ? `${compose.body}\n${body}` : body, ...(compose.subject ? {} : { subject: snippet.subject }) })
+}
+
+export async function createSnippetFromComposer() {
+  const compose = state.compose
+  if (!compose?.body.trim()) return showToast("Write the snippet body in the composer first")
+  const shortcut = compose.body.trim().split(/\s/)[0]?.replace(/[^a-z0-9-]/gi, "").toLowerCase() || "snippet"
+  await client.saveSnippet({ shortcut: `${shortcut}-${Date.now() % 1000}`, title: compose.subject || shortcut, subject: compose.subject, body: compose.body })
+  showToast("Snippet saved")
 }
 
 export async function unsubscribeCurrent() {
