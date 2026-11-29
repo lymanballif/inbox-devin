@@ -101,3 +101,6 @@ kbd { font: 11px ui-monospace, monospace; padding: 1px 5px; border: 1px solid va
   .thread { padding: 16px; }
 }
 .chord { position: fixed; right: 16px; bottom: 16px; background: #1b1d21; border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px; color: var(--accent); font-weight: 600; box-shadow: 0 8px 24px #0008; }
+.qr { background: #fff; border-radius: 8px; padding: 12px; width: fit-content; margin: 8px auto; }
+.qr svg { display: block; width: 220px; height: 220px; }
+.pair-hint { color: var(--muted); font-size: 12px; max-width: 320px; text-align: center; }

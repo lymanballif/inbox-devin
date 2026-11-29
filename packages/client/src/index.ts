@@ -31,6 +31,7 @@ export function createClient(base = "") {
     status: () => request<Response<"GET /api/status">>("/api/status"),
     ask: (prompt: string, threadId?: string) => post<Response<"POST /api/agent/ask">>("/api/agent/ask", { prompt, threadId }),
     plugins: () => request<Response<"GET /api/plugins">>("/api/plugins"),
+    pairing: () => request<Response<"GET /api/pairing">>("/api/pairing"),
     runPluginCommand: (id: string) => post<Response<"POST /api/plugins/commands/:id">>(`/api/plugins/commands/${encodeURIComponent(id)}`, {}),
     subscribe(onEvent: (event: Event) => void, onOpen?: () => void, onError?: () => void) {
       const source = new EventSource(base + EVENT_PATH, { withCredentials: true })

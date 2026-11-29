@@ -6,7 +6,7 @@ import { applyAction, threadInView, views } from "@inbox/schema"
 
 export const client = createClient()
 
-export type Overlay = "palette" | "help" | "snooze" | "label" | "ask" | "drafts" | null
+export type Overlay = "palette" | "help" | "snooze" | "label" | "ask" | "drafts" | "pair" | null
 export type ComposeState = { threadId: string | null; to: string; cc: string; subject: string; body: string; draftId?: string }
 
 export const splits: View[] = ["important", "other"]
@@ -38,6 +38,7 @@ const [state, setState] = createStore({
   drafts: [] as PendingDraft[],
   connected: false,
   pluginCommands: [] as { id: string; title: string }[],
+  pairing: null as { url: string; svg: string } | null,
 })
 
 export { state }
@@ -291,6 +292,7 @@ export function endSearch() {
 
 export function setOverlay(overlay: Overlay) {
   setState({ overlay, answer: overlay === "ask" ? null : state.answer })
+  if (overlay === "pair") void client.pairing().then((p) => setState("pairing", p), () => setState("pairing", null))
 }
 
 export function showToast(text: string, undoId?: string) {

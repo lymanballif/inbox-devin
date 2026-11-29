@@ -41,6 +41,9 @@ export function App() {
       <Show when={s.state.overlay === "drafts"}>
         <Drafts />
       </Show>
+      <Show when={s.state.overlay === "pair"}>
+        <Pair />
+      </Show>
       <Show when={pendingChord()}>
         {(chord) => <div class="chord" data-testid="chord">{chord()} …</div>}
       </Show>
@@ -531,6 +534,26 @@ function Drafts() {
             )}
           </For>
         </div>
+      </div>
+    </Modal>
+  )
+}
+
+function Pair() {
+  return (
+    <Modal class="palette">
+      <div tabindex="-1" data-testid="pair" ref={(el) => queueMicrotask(() => el.focus())} onKeyDown={(e) => e.key === "Escape" && s.setOverlay(null)}>
+        <h2>Pair a phone</h2>
+        <Show when={s.state.pairing} fallback={<div class="empty">Pairing is only available when the server is reachable over the LAN.</div>}>
+          {(p) => (
+            <>
+              <div class="qr" innerHTML={p().svg} />
+              <p class="pair-hint">
+                Scan with your phone. If the browser warns about the certificate, download <a href="/ca.pem">the Inbox CA</a> on the phone and trust it once — devices stay trusted across restarts and IP changes.
+              </p>
+            </>
+          )}
+        </Show>
       </div>
     </Modal>
   )

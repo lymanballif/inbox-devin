@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs"
 import type { Message, Thread } from "@inbox/schema"
 import type { Inbox } from "./inbox.ts"
 
@@ -22,6 +23,7 @@ export class PluginHost {
 
   static async load(dir: string, inbox: Inbox) {
     const host = new PluginHost(inbox)
+    if (!existsSync(dir)) return host
     const glob = new Bun.Glob("*.{ts,js}")
     for await (const file of glob.scan({ cwd: dir, absolute: true })) {
       try {

@@ -123,7 +123,7 @@ function resolveTls(home: string, hostname: string) {
     rmSync(extPath, { force: true })
   }
   const cert = `${readFileSync(certPath, "utf8")}\n${readFileSync(caCertPath, "utf8")}`
-  return { cert, key: Bun.file(keyPath) }
+  return { cert, key: Bun.file(keyPath), caCert: readFileSync(caCertPath, "utf8") }
 }
 
 const home = process.env.INBOX_HOME ?? join(homedir(), ".inbox")
@@ -146,14 +146,20 @@ const port = Number(process.env.INBOX_PORT ?? DEFAULT_PORT)
 const hostname = process.env.INBOX_HOST ?? "127.0.0.1"
 const tls = resolveTls(home, hostname)
 const scheme = tls ? "https" : "http"
+// Prefer the first current LAN address for pairing; it is covered by the leaf cert because hosts are sorted the same way.
+const lan = hostname === "0.0.0.0" ? lanAddresses().sort()[0] : LOOPBACK_HOSTS.includes(hostname) ? undefined : hostname
+const pairingUrl = lan ? `${scheme}://${lan}:${port}/pair?token=${token}` : undefined
 const server = Bun.serve({
   port,
   hostname,
   tls,
   idleTimeout: 0,
-  fetch: createHandler(inbox, { token, mcpToken, staticDir: join(import.meta.dir, "../../app/dist") }),
+  fetch: createHandler(inbox, { token, mcpToken, staticDir: join(import.meta.dir, "../../app/dist"), pairingUrl, caCert: tls?.caCert }),
 })
 
 console.log(`inbox server on ${scheme}://${server.hostname}:${server.port}`)
-if (hostname === "0.0.0.0")
-  lanAddresses().forEach((ip) => console.log(`pair a phone: ${scheme}://${ip}:${server.port}/pair?token=${token}`))
+if (pairingUrl) {
+  console.log(`pair a phone: ${pairingUrl}`)
+  const QRCode = await import("qrcode")
+  console.log(await QRCode.default.toString(pairingUrl, { type: "terminal", small: true }))
+}

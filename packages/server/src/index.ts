@@ -5,7 +5,7 @@ import { EVENT_PATH, MCP_PATH } from "@inbox/protocol"
 import { parseAction, parseDraft, views, type View } from "@inbox/schema"
 import { ask, HttpError, mcp } from "./agent.ts"
 
-export type ServerOptions = { token: string; mcpToken?: string; staticDir?: string }
+export type ServerOptions = { token: string; mcpToken?: string; staticDir?: string; pairingUrl?: string; caCert?: string }
 
 export function createHandler(inbox: Inbox, options: ServerOptions) {
   const mcpToken = options.mcpToken ?? crypto.randomUUID().replaceAll("-", "")
@@ -14,11 +14,14 @@ export function createHandler(inbox: Inbox, options: ServerOptions) {
     const url = new URL(request.url)
     const peer = server?.requestIP(request)?.address ?? "127.0.0.1"
     if (url.pathname === "/pair") return pair(url, options.token, peer)
+    // The local CA is public key material: phones download and trust it once during pairing.
+    if (url.pathname === "/ca.pem" && options.caCert)
+      return new Response(options.caCert, { headers: { "content-type": "application/x-x509-ca-cert", "content-disposition": "attachment; filename=inbox-ca.pem" } })
     if (url.pathname === MCP_PATH) {
       if (!LOOPBACK.includes(peer) && url.protocol !== "https:") return json({ error: "LAN access requires HTTPS" }, 403)
       if (request.headers.get("authorization") !== `Bearer ${mcpToken}`) return json({ error: "unauthorized" }, 401)
       if (crossSite(request)) return json({ error: "cross-origin request rejected" }, 403)
-      return route(inbox, request, url).catch((error: Error) =>
+      return route(inbox, request, url, options.pairingUrl).catch((error: Error) =>
         json({ error: error.message }, error instanceof HttpError ? error.status : 400),
       )
     }
@@ -30,7 +33,7 @@ export function createHandler(inbox: Inbox, options: ServerOptions) {
       if (isSendOrApprove ? !authorizedUserAction(request, url, options.token, peer) : !authorized(request, url, options.token, peer))
         return json({ error: "unauthorized" }, 401)
       if (crossSite(request)) return json({ error: "cross-origin request rejected" }, 403)
-      return route(inbox, request, url).catch((error: Error) =>
+      return route(inbox, request, url, options.pairingUrl).catch((error: Error) =>
         json({ error: error.message }, error instanceof HttpError ? error.status : 400),
       )
     }
@@ -38,7 +41,7 @@ export function createHandler(inbox: Inbox, options: ServerOptions) {
   }
 }
 
-async function route(inbox: Inbox, request: Request, url: URL) {
+async function route(inbox: Inbox, request: Request, url: URL, pairingUrl?: string) {
   const method = request.method
   const path = url.pathname
   if (method === "GET" && path === EVENT_PATH) return events(inbox, request)
@@ -72,6 +75,12 @@ async function route(inbox: Inbox, request: Request, url: URL) {
     return json({ threads: inbox.search(url.searchParams.get("q") ?? "", Number(url.searchParams.get("limit") ?? 100)) })
   if (method === "GET" && path === "/api/status") return json({ account: inbox.account(), sync: inbox.syncStatus() })
   if (method === "GET" && path === "/api/plugins") return json({ plugins: inbox.plugins?.info() ?? [] })
+  if (method === "GET" && path === "/api/pairing") {
+    if (!pairingUrl) return json({ error: "pairing is only available when the server is reachable over the LAN" }, 404)
+    const QRCode = await import("qrcode")
+    const svg = await QRCode.default.toString(pairingUrl, { type: "svg", margin: 1 })
+    return json({ url: pairingUrl, svg })
+  }
   if (method === "POST" && path.startsWith("/api/plugins/commands/")) {
     const id = decodeURIComponent(path.slice("/api/plugins/commands/".length))
     if (!inbox.plugins) return json({ error: "no plugins loaded" }, 404)

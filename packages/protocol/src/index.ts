@@ -17,6 +17,7 @@ export type Api = {
   "POST /api/agent/ask": { body: { prompt: string; threadId?: string }; response: { answer: string } }
   "GET /api/plugins": { response: { plugins: { name: string; file: string; commands: { id: string; title: string }[]; error?: string }[] } }
   "POST /api/plugins/commands/:id": { response: { ok: true } }
+  "GET /api/pairing": { response: { url: string; svg: string } }
 }
 
 export type EventStreamMessage = Event

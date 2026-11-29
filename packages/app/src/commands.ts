@@ -46,6 +46,7 @@ export const commands: Command[] = [
   { id: "goSnoozed", title: "Go to Reminders", keys: ["g h"], scope: "global", group: "Go", run: go("snoozed") },
   { id: "goTrash", title: "Go to Trash", keys: ["g #"], scope: "global", group: "Go", run: go("trash") },
   { id: "goDrafts", title: "Go to Drafts", keys: ["g d"], scope: "global", group: "Go", run: () => s.setOverlay("drafts") },
+  { id: "pair", title: "Pair a phone", keys: [], scope: "global", group: "Go", run: () => s.setOverlay("pair") },
 ]
 
 function back() {

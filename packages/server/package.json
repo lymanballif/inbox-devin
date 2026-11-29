@@ -2,11 +2,19 @@
   "name": "@inbox/server",
   "private": true,
   "type": "module",
-  "exports": { ".": "./src/index.ts" },
-  "scripts": { "dev": "bun --watch src/main.ts" },
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "dev": "bun --watch src/main.ts"
+  },
   "dependencies": {
-    "@inbox/schema": "workspace:*",
     "@inbox/core": "workspace:*",
-    "@inbox/protocol": "workspace:*"
+    "@inbox/protocol": "workspace:*",
+    "@inbox/schema": "workspace:*",
+    "qrcode": "^1.5.4"
+  },
+  "devDependencies": {
+    "@types/qrcode": "^1.5.6"
   }
 }
