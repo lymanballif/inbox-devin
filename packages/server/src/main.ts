@@ -24,9 +24,12 @@ function resolveTls(home: string, hostname: string) {
   const certPath = join(home, "tls-cert.pem")
   const keyPath = join(home, "tls-key.pem")
   const sansPath = join(home, "tls-sans")
-  const sans = ["DNS:localhost", "IP:127.0.0.1", ...lanAddresses().sort().map((ip) => `IP:${ip}`)].join(",")
-  const savedSans = existsSync(sansPath) ? readFileSync(sansPath, "utf8").trim() : ""
-  if (!existsSync(certPath) || !existsSync(keyPath) || savedSans !== sans) {
+  const ips = lanAddresses().sort()
+  const sans = ["DNS:localhost", "IP:127.0.0.1", ...ips.map((ip) => `IP:${ip}`)].join(",")
+  const saved = existsSync(sansPath) ? readFileSync(sansPath, "utf8").trim().split(",") : []
+  const covered =
+    hostname !== "0.0.0.0" ? saved.includes(`IP:${hostname}`) : !ips.length || ips.some((ip) => saved.includes(`IP:${ip}`))
+  if (!existsSync(certPath) || !existsSync(keyPath) || !covered) {
     writeFileSync(keyPath, "", { mode: 0o600 })
     const result = Bun.spawnSync([
       "openssl",
