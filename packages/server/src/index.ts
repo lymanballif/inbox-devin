@@ -117,14 +117,13 @@ function authorized(request: Request, url: URL, token: string, peer = "127.0.0.1
 // Sending and approving drafts require the user token or a same-origin local browser UI request,
 // so an MCP agent (which only holds mcpToken) cannot self-approve its own drafts.
 function authorizedUserAction(request: Request, url: URL, token: string, peer = "127.0.0.1") {
-  if (request.headers.get("authorization") === `Bearer ${token}`) return true
+  const auth = request.headers.get("authorization")
+  if (auth) return auth === `Bearer ${token}`
   if ((request.headers.get("cookie") ?? "").split(/;\s*/).includes(`inbox_token=${token}`)) return true
-  return (
-    LOOPBACK.includes(peer) &&
-    LOOPBACK.includes(url.hostname) &&
-    !request.headers.get("x-forwarded-for") &&
-    request.headers.get("sec-fetch-site") === "same-origin"
-  )
+  if (!LOOPBACK.includes(peer) || !LOOPBACK.includes(url.hostname) || request.headers.get("x-forwarded-for")) return false
+  if (request.headers.get("sec-fetch-site") === "same-origin") return true
+  const origin = request.headers.get("origin")
+  return origin !== null && URL.canParse(origin) && new URL(origin).host === request.headers.get("host")
 }
 
 // Loopback trust needs no credential, so block writes a foreign web page could fire at localhost.

@@ -120,4 +120,12 @@ test("MCP draft_mail cannot self-approve and requires user authorization", async
   const approve = await fetch(approveUrl, { method: "POST", headers: { authorization: "Bearer secret" } })
   expect(approve.status).toBe(200)
   expect(inbox.list("sent").threads.length).toBe(sentBefore + 1)
+
+  // Older browsers (e.g. Safari 16.3) omit Sec-Fetch-Site on same-origin POSTs and send Origin instead.
+  const sameOriginSend = await fetch(`${base}/api/send`, {
+    method: "POST",
+    headers: { origin: base, "content-type": "application/json" },
+    body: JSON.stringify({ to: ["alex@example.com"], subject: "Safari", body: "Works" }),
+  })
+  expect(sameOriginSend.status).toBe(200)
 })
