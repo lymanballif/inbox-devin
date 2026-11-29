@@ -23,9 +23,11 @@ function resolveTls(home: string, hostname: string) {
 
   const certPath = join(home, "tls-cert.pem")
   const keyPath = join(home, "tls-key.pem")
-  if (!existsSync(certPath) || !existsSync(keyPath)) {
+  const sansPath = join(home, "tls-sans")
+  const sans = ["DNS:localhost", "IP:127.0.0.1", ...lanAddresses().sort().map((ip) => `IP:${ip}`)].join(",")
+  const savedSans = existsSync(sansPath) ? readFileSync(sansPath, "utf8").trim() : ""
+  if (!existsSync(certPath) || !existsSync(keyPath) || savedSans !== sans) {
     writeFileSync(keyPath, "", { mode: 0o600 })
-    const sans = ["DNS:localhost", "IP:127.0.0.1", ...lanAddresses().map((ip) => `IP:${ip}`)].join(",")
     const result = Bun.spawnSync([
       "openssl",
       "req",
@@ -51,6 +53,7 @@ function resolveTls(home: string, hostname: string) {
         `Refusing to serve cleartext HTTP on ${hostname}. Set INBOX_TLS_CERT and INBOX_TLS_KEY, install openssl, or bind to 127.0.0.1.`,
       )
     chmodSync(keyPath, 0o600)
+    writeFileSync(sansPath, sans)
   }
   return { cert: Bun.file(certPath), key: Bun.file(keyPath) }
 }
