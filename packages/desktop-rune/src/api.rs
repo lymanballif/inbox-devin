@@ -1,0 +1,97 @@
+//! JSON types matching the inbox server's REST API.
+
+use serde::Deserialize;
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct Address {
+    pub name: String,
+    pub email: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct Thread {
+    pub id: String,
+    pub subject: String,
+    pub snippet: String,
+    pub participants: Vec<Address>,
+    #[serde(rename = "messageCount")]
+    pub message_count: u32,
+    #[serde(rename = "lastDate")]
+    pub last_date: f64,
+    pub unread: bool,
+    pub starred: bool,
+    pub important: bool,
+    pub done: bool,
+    pub trashed: bool,
+    pub sent: bool,
+    #[serde(rename = "snoozedUntil")]
+    pub snoozed_until: Option<f64>,
+    #[serde(default)]
+    pub labels: Vec<String>,
+    #[serde(rename = "hasAttachment", default)]
+    pub has_attachment: bool,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct ThreadsResponse {
+    pub threads: Vec<Thread>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct Message {
+    pub id: String,
+    pub from: Address,
+    #[serde(default)]
+    pub to: Vec<Address>,
+    pub subject: String,
+    pub body: String,
+    #[serde(rename = "bodyHtml", default)]
+    pub body_html: Option<String>,
+    pub date: f64,
+    #[serde(default)]
+    pub unread: bool,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct ThreadDetail {
+    pub id: String,
+    pub subject: String,
+    pub messages: Vec<Message>,
+}
+
+pub fn base() -> String {
+    std::env::var("INBOX_SERVER").unwrap_or_else(|_| "http://127.0.0.1:4317".to_string())
+}
+
+pub fn fetch_threads(view: &str) -> Result<Vec<Thread>, String> {
+    let body = ureq::get(&format!("{}/api/threads?view={view}&limit=500", base()))
+        .call()
+        .map_err(|e| format!("{e}"))?
+        .into_string()
+        .map_err(|e| format!("{e}"))?;
+    let parsed: ThreadsResponse = serde_json::from_str(&body).map_err(|e| format!("bad json: {e}"))?;
+    Ok(parsed.threads)
+}
+
+pub fn fetch_detail(id: &str) -> Result<ThreadDetail, String> {
+    let body = ureq::get(&format!("{}/api/threads/{}", base(), id))
+        .call()
+        .map_err(|e| format!("{e}"))?
+        .into_string()
+        .map_err(|e| format!("{e}"))?;
+    serde_json::from_str(&body).map_err(|e| format!("bad json: {e}"))
+}
+
+pub fn act(action: &str, thread_ids: &[String]) -> Result<(), String> {
+    ureq::post(&format!("{}/api/actions", base()))
+        .send_json(serde_json::json!({ "type": action, "threadIds": thread_ids }))
+        .map_err(|e| format!("{e}"))?;
+    Ok(())
+}
+
+pub fn undo() -> Result<(), String> {
+    ureq::post(&format!("{}/api/undo", base()))
+        .send_json(serde_json::json!({}))
+        .map_err(|e| format!("{e}"))?;
+    Ok(())
+}
