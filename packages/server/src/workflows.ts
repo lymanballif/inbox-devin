@@ -45,10 +45,13 @@ async function maybeAutoDraft(message: Message, inbox: Inbox) {
   // Remember the attempt even when the answer is "no reply needed" so sync loops never re-ask.
   inbox.store.logAgentRun(AUTODRAFT_KIND, message.threadId, "started", `Considering ${message.subject}`)
   try {
+    // Style samples must be the user's own writing — the newest message in a Sent
+    // thread can be someone else's unread reply.
+    const selfEmail = inbox.account().email.toLowerCase()
     const tone = inbox
       .list("sent", 5)
       .threads.slice(0, 3)
-      .flatMap((t) => inbox.thread(t.id)?.messages.at(-1)?.body.slice(0, 300) ?? [])
+      .flatMap((t) => inbox.thread(t.id)?.messages.filter((m) => m.from.email.toLowerCase() === selfEmail).at(-1)?.body.slice(0, 300) ?? [])
       .filter(Boolean)
       .join("\n---\n")
     const transcript = detail.messages

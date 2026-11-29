@@ -339,7 +339,8 @@ export class Inbox {
   }
 
   private ingest(threads: Thread[], messages: Message[], accountId = "default") {
-    const freshThreadIds = new Set(messages.filter((m) => !this.store.hasMessage(m.id)).map((m) => m.threadId))
+    const nsOf = (account: string, id: string) => (account === "default" || id.startsWith(`${account}:`) ? id : `${account}:${id}`)
+    const freshThreadIds = new Set(messages.filter((m) => !this.store.hasMessage(m.id)).map((m) => nsOf(accountId, m.threadId)))
     // Multi-account providers can mint colliding ids (two Gmail accounts both have a
     // thread "18f…"), so non-default accounts are namespaced. Idempotent: poll re-ingests
     // must not double-prefix. The default account stays bare for single-install simplicity.
