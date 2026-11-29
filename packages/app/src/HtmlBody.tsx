@@ -13,10 +13,19 @@ export function HtmlBody(props: { html: string }) {
       for (const attr of [...el.attributes]) if (attr.name.startsWith("on")) el.removeAttribute(attr.name)
     }
     if (!images()) {
-      for (const img of doc.querySelectorAll("img[src^='http']")) {
+      for (const img of doc.querySelectorAll("img")) {
+        const remote = img.getAttribute("src")?.startsWith("http") || img.getAttribute("srcset") || img.getAttribute("data-src")?.startsWith("http")
+        if (!remote) continue
         img.setAttribute("data-remote-src", img.getAttribute("src") ?? "")
         img.removeAttribute("src")
+        img.removeAttribute("srcset")
+        img.removeAttribute("data-src")
         img.setAttribute("alt", "[remote image]")
+      }
+      // <source> inside <picture> and CSS backgrounds can load remote images too.
+      for (const source of doc.querySelectorAll("source[srcset], source[src]")) {
+        source.removeAttribute("srcset")
+        source.removeAttribute("src")
       }
     }
     const hasRemote = doc.querySelector("img[data-remote-src],img[src^='http']") !== null

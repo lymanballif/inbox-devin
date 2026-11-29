@@ -162,7 +162,27 @@ export async function unsubscribeThread(inbox: Inbox, threadId: string): Promise
     const url = new URL(https)
     if (isPrivateHost(url.hostname)) return { kind: "oneclick", url: https, done: false }
     try {
-      await fetch(url, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: "List-Unsubscribe=One-Click", signal: AbortSignal.timeout(10_000) })
+      // Redirects are followed manually: each hop's host is validated, so a public URL
+      // can't bounce the request into private network services (SSRF).
+      let current = url
+      for (let hops = 0; hops <= 3; hops++) {
+        const response = await fetch(current, {
+          method: "POST",
+          headers: { "content-type": "application/x-www-form-urlencoded" },
+          body: "List-Unsubscribe=One-Click",
+          signal: AbortSignal.timeout(10_000),
+          redirect: "manual",
+        })
+        if (response.status >= 300 && response.status < 400) {
+          const location = response.headers.get("location")
+          if (!location) break
+          const next = new URL(location, current)
+          if (next.protocol !== "https:" || isPrivateHost(next.hostname)) return { kind: "oneclick", url: https, done: false }
+          current = next
+          continue
+        }
+        break
+      }
       inbox.store.logAgentRun("unsubscribe", threadId, "done", `One-click unsubscribe to ${url.hostname}`)
       return { kind: "oneclick", url: https, done: true }
     } catch {

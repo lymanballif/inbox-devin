@@ -184,6 +184,12 @@ function encodeBase64(input: string): string {
   return btoa(binary)
 }
 
+// CR/LF in any header value would let a crafted address or subject inject extra
+// headers (hidden recipients) that the draft preview doesn't show — strip them.
+function safeHeader(value: string): string {
+  return value.replace(/[\r\n]+/g, " ").trim()
+}
+
 export function buildMime(options: {
   from: string
   to: { name: string; email: string }[]
@@ -194,15 +200,15 @@ export function buildMime(options: {
   references?: string
   attachments?: { filename: string; mimeType: string; data: Uint8Array }[]
 }): string {
-  const encodeAddress = (p: { name: string; email: string }) => (p.name ? `${encodeWordIfNeeded(p.name)} <${p.email}>` : p.email)
+  const encodeAddress = (p: { name: string; email: string }) => (p.name ? `${encodeWordIfNeeded(safeHeader(p.name))} <${safeHeader(p.email)}>` : safeHeader(p.email))
   const lines = [
-    `From: ${options.from}`,
+    `From: ${safeHeader(options.from)}`,
     `To: ${options.to.map(encodeAddress).join(", ")}`,
     ...(options.cc.length ? [`Cc: ${options.cc.map(encodeAddress).join(", ")}`] : []),
-    `Subject: ${encodeWordIfNeeded(options.subject)}`,
+    `Subject: ${encodeWordIfNeeded(safeHeader(options.subject))}`,
     `Date: ${new Date().toUTCString()}`,
     `Message-ID: <${crypto.randomUUID()}@inbox.local>`,
-    ...(options.inReplyTo ? [`In-Reply-To: ${options.inReplyTo}`, `References: ${options.references ?? options.inReplyTo}`] : []),
+    ...(options.inReplyTo ? [`In-Reply-To: ${safeHeader(options.inReplyTo)}`, `References: ${safeHeader(options.references ?? options.inReplyTo)}`] : []),
     "MIME-Version: 1.0",
   ]
   const textPart = `Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n${encodeBase64(options.body)}`
@@ -218,9 +224,9 @@ export function buildMime(options: {
     for (const byte of att.data) binary += String.fromCharCode(byte)
     segments.push(
       `--${boundary}`,
-      `Content-Type: ${att.mimeType}; name="${att.filename}"`,
+      `Content-Type: ${att.mimeType}; name="${safeHeader(att.filename)}"`,
       "Content-Transfer-Encoding: base64",
-      `Content-Disposition: attachment; filename="${att.filename}"`,
+      `Content-Disposition: attachment; filename="${safeHeader(att.filename)}"`,
       "",
       btoa(binary),
     )

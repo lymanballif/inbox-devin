@@ -47,6 +47,12 @@ export async function refreshTokens(home: string, tokens: GmailTokens, clientId:
 
 export async function runOAuthFlow(home: string, clientId: string, clientSecret: string): Promise<GmailTokens> {
   const { serve } = await import("bun")
+  // PKCE + state even on loopback: the callback listener is unauthenticated, so the
+  // code must be bound to this consent request or anyone who can reach the port first
+  // could complete the flow with their own authorization code.
+  const state = crypto.randomUUID()
+  const verifier = crypto.randomUUID() + crypto.randomUUID()
+  const challenge = Buffer.from(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier))).toString("base64url")
   let redirectUri = "http://127.0.0.1"
   const codePromise = new Promise<string>((resolve, reject) => {
     const server = serve({
@@ -62,6 +68,10 @@ export async function runOAuthFlow(home: string, clientId: string, clientSecret:
           return new Response("Authorization failed — you can close this tab.")
         }
         if (!code) return new Response("Waiting for redirect…", { status: 400 })
+        if (url.searchParams.get("state") !== state) {
+          reject(new Error("oauth state mismatch — not completing this flow"))
+          return new Response("State mismatch — authorization rejected.", { status: 400 })
+        }
         resolve(code)
         return new Response("Inbox is connected — you can close this tab and return to the terminal.")
       },
@@ -74,6 +84,9 @@ export async function runOAuthFlow(home: string, clientId: string, clientSecret:
     authUrl.searchParams.set("scope", SCOPES)
     authUrl.searchParams.set("access_type", "offline")
     authUrl.searchParams.set("prompt", "consent")
+    authUrl.searchParams.set("state", state)
+    authUrl.searchParams.set("code_challenge", challenge)
+    authUrl.searchParams.set("code_challenge_method", "S256")
     console.log(`\nOpen this URL in your browser to connect Gmail:\n\n  ${authUrl}\n`)
     import("node:child_process").then(({ exec }) => exec(`open "${authUrl}" 2>/dev/null || xdg-open "${authUrl}" 2>/dev/null`)).catch(() => {})
   })
@@ -87,6 +100,7 @@ export async function runOAuthFlow(home: string, clientId: string, clientSecret:
       redirect_uri: redirectUri,
       grant_type: "authorization_code",
       code,
+      code_verifier: verifier,
     }),
   })
   if (!tokenResponse.ok) throw new Error(`code exchange failed: ${tokenResponse.status} ${await tokenResponse.text()}`)
