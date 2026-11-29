@@ -8,4 +8,5 @@ export interface Provider {
   poll(): Promise<SyncBatch | null>
   apply(action: Action): Promise<void>
   send(draft: Draft): Promise<{ messageId: string; threadId: string }>
+  fetchAttachment?(messageId: string, attachmentId: string): Promise<{ data: Uint8Array; mimeType: string }>
 }

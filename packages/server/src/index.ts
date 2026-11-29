@@ -6,7 +6,7 @@ import { parseAction, parseDraft, views, type View } from "@inbox/schema"
 import { ask, HttpError, mcp } from "./agent.ts"
 import { generateBriefing, teachSplit, unsubscribeThread } from "./workflows.ts"
 
-export type ServerOptions = { token: string; mcpToken?: string; staticDir?: string; pairingUrl?: string; caCert?: string }
+export type ServerOptions = { token: string; mcpToken?: string; staticDir?: string; pairingUrl?: string; caCert?: string; home?: string }
 
 export function createHandler(inbox: Inbox, options: ServerOptions) {
   const mcpToken = options.mcpToken ?? crypto.randomUUID().replaceAll("-", "")
@@ -22,7 +22,7 @@ export function createHandler(inbox: Inbox, options: ServerOptions) {
       if (!LOOPBACK.includes(peer) && url.protocol !== "https:") return json({ error: "LAN access requires HTTPS" }, 403)
       if (request.headers.get("authorization") !== `Bearer ${mcpToken}`) return json({ error: "unauthorized" }, 401)
       if (crossSite(request)) return json({ error: "cross-origin request rejected" }, 403)
-      return route(inbox, request, url, options.pairingUrl).catch((error: Error) =>
+      return route(inbox, request, url, options.pairingUrl, options).catch((error: Error) =>
         json({ error: error.message }, error instanceof HttpError ? error.status : 400),
       )
     }
@@ -34,7 +34,7 @@ export function createHandler(inbox: Inbox, options: ServerOptions) {
       if (isSendOrApprove ? !authorizedUserAction(request, url, options.token, peer) : !authorized(request, url, options.token, peer))
         return json({ error: "unauthorized" }, 401)
       if (crossSite(request)) return json({ error: "cross-origin request rejected" }, 403)
-      return route(inbox, request, url, options.pairingUrl).catch((error: Error) =>
+      return route(inbox, request, url, options.pairingUrl, options).catch((error: Error) =>
         json({ error: error.message }, error instanceof HttpError ? error.status : 400),
       )
     }
@@ -42,11 +42,45 @@ export function createHandler(inbox: Inbox, options: ServerOptions) {
   }
 }
 
-async function route(inbox: Inbox, request: Request, url: URL, pairingUrl?: string) {
+
+// Attachments are cached under ~/.inbox/attachments/<sha256> so each part downloads once;
+// content-addressed names mean a poisoned filename can never escape the cache directory.
+async function attachmentResponse(inbox: Inbox, options: ServerOptions | undefined, messageId: string, attachmentId: string) {
+  const message = inbox.store.message(messageId)
+  const meta = message?.attachments?.find((a) => a.id === attachmentId)
+  if (!message || !meta) return json({ error: "unknown attachment" }, 404)
+  const { createHash } = await import("node:crypto")
+  const { mkdirSync, existsSync, writeFileSync, readFileSync } = await import("node:fs")
+  const { join } = await import("node:path")
+  const dir = join(options?.home ?? join(process.env.HOME ?? "~", ".inbox"), "attachments")
+  const key = createHash("sha256").update(`${messageId}/${attachmentId}`).digest("hex")
+  const file = join(dir, key)
+  if (!existsSync(file)) {
+    if (!inbox.provider.fetchAttachment) return json({ error: "provider does not support attachments" }, 404)
+    mkdirSync(dir, { recursive: true })
+    const fetched = await inbox.provider.fetchAttachment(messageId, attachmentId)
+    writeFileSync(file, fetched.data)
+  }
+  const data = readFileSync(file)
+  return new Response(data, {
+    headers: {
+      "content-type": meta.mimeType || "application/octet-stream",
+      "content-disposition": `attachment; filename="${meta.filename.replace(/"/g, "")}"`,
+    },
+  })
+}
+
+async function route(inbox: Inbox, request: Request, url: URL, pairingUrl?: string, serverOptions?: ServerOptions) {
   const method = request.method
   const path = url.pathname
   if (method === "GET" && path === EVENT_PATH) return events(inbox, request)
-  if (method === "GET" && path === "/api/threads") {
+    if (method === "GET" && path.includes("/attachments/")) {
+    const parts = path.split("/")
+    const messageId = decodeURIComponent(parts[3] ?? "")
+    const attachmentId = decodeURIComponent(parts[5] ?? "")
+    return attachmentResponse(inbox, serverOptions, messageId, attachmentId)
+  }
+if (method === "GET" && path === "/api/threads") {
     const view = (url.searchParams.get("view") ?? "important") as View
     if (!views.includes(view)) throw new HttpError(400, "invalid view")
     return json(inbox.list(view, Number(url.searchParams.get("limit") ?? 500)))

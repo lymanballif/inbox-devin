@@ -136,3 +136,9 @@ kbd { font: 11px ui-monospace, monospace; padding: 1px 5px; border: 1px solid va
 .sidebar-date { color: var(--muted, #888); font-size: 11px; }
 
 .autocomplete-item.active { background: var(--hover, #2a2a2a); }
+
+.html-frame { width: 100%; border: none; background: #fff; border-radius: 6px; min-height: 120px; }
+.attachments { display: flex; flex-wrap: wrap; gap: 6px; padding: 4px 0; }
+.attachment-chip { padding: 4px 10px; border: 1px solid var(--border, #333); border-radius: 12px; font-size: 12px; text-decoration: none; color: inherit; }
+.attachment-chip span { color: var(--muted, #888); margin-left: 4px; }
+.load-images { margin-bottom: 6px; font-size: 12px; }

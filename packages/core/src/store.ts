@@ -242,6 +242,11 @@ export class Store {
     return ids.flatMap((id) => this.getThread(id) ?? [])
   }
 
+  message(id: string) {
+    const row = this.db.query<MessageRow, [string]>("SELECT * FROM message WHERE id = ?").get(id)
+    return row ? toMessage(row) : null
+  }
+
   messages(threadId: string) {
     return this.db
       .query<MessageRow, [string]>("SELECT * FROM message WHERE thread_id = ? ORDER BY date ASC")

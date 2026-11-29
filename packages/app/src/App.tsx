@@ -1,4 +1,5 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js"
+import { HtmlBody } from "./HtmlBody.tsx"
 import type { Thread } from "@inbox/schema"
 import { commands, formatKey, handleKey, pendingChord } from "./commands.ts"
 import * as s from "./state.ts"
@@ -261,7 +262,20 @@ function ThreadView() {
                     <span>to {m.to.map((a) => a.name || a.email).join(", ")}</span>
                     <time>{new Date(m.date).toLocaleString()}</time>
                   </div>
-                  <div class="body">{m.body}</div>
+                  <Show when={m.bodyHtml} fallback={<div class="body">{m.body}</div>}>
+                    <HtmlBody html={m.bodyHtml!} />
+                  </Show>
+                  <Show when={m.attachments?.length}>
+                    <div class="attachments">
+                      <For each={m.attachments}>
+                        {(att) => (
+                          <a class="attachment-chip" data-testid="attachment" href={`/api/messages/${encodeURIComponent(m.id)}/attachments/${encodeURIComponent(att.id)}`}>
+                            {att.filename} <span>{Math.ceil(att.size / 1024)} KB</span>
+                          </a>
+                        )}
+                      </For>
+                    </div>
+                  </Show>
                 </article>
               )}
             </For>
