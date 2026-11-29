@@ -61,7 +61,7 @@ export const actionTypes = [
 ] as const
 export type ActionType = (typeof actionTypes)[number]
 
-export type Action = { type: ActionType; threadIds: string[]; label?: string; until?: number; mode?: "always" | "if_no_reply" }
+export type Action = { type: ActionType; threadIds: string[]; label?: string; until?: number; mode?: "always" | "if_no_reply"; accountId?: string }
 
 export type DraftAttachment = { filename: string; mimeType: string; dataBase64: string }
 
