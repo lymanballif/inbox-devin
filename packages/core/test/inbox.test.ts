@@ -136,7 +136,7 @@ test("agent drafts stay pending until approved or discarded", async () => {
 
   const approved = inbox.approveDraft(draft.id)
   await inbox.flush()
-  expect(approved?.thread.sent).toBe(true)
+  expect(approved?.thread!.sent).toBe(true)
   expect(provider.sent).toHaveLength(1)
   expect(inbox.drafts()).toHaveLength(0)
   expect(inbox.approveDraft(draft.id)).toBeNull()
@@ -271,7 +271,7 @@ test("sendEditedDraft consumes the draft atomically and 404s once handled", asyn
   const result = inbox.sendEditedDraft(draft.id, edited)!
   expect(result).not.toBeNull()
   expect(inbox.drafts().find((d) => d.id === draft.id)).toBeUndefined()
-  expect(inbox.thread(result.thread.id)!.messages.at(-1)!.body).toBe("edited body")
+  expect(inbox.thread(result.thread!.id)!.messages.at(-1)!.body).toBe("edited body")
   // a second window racing to send the same draft now fails instead of double-sending
   expect(inbox.sendEditedDraft(draft.id, edited)).toBeNull()
 })

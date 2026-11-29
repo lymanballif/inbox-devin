@@ -14,6 +14,7 @@ export class Inbox {
   private status: SyncStatus = { state: "idle", pending: 0 }
   private timers: ReturnType<typeof setInterval>[] = []
   private flushing: Promise<void> | null = null
+  private options: { undoSendMs?: number } = {}
 
   constructor(
     readonly store: Store,
@@ -32,7 +33,8 @@ export class Inbox {
     })
   }
 
-  async start(options: { pollMs?: number; flushMs?: number; snoozeMs?: number } = {}) {
+  async start(options: { pollMs?: number; flushMs?: number; snoozeMs?: number; undoSendMs?: number } = {}) {
+    this.options = options
     if (!this.store.meta("synced")) await this.initialSync()
     // Catch up reminders that came due while the server was off or asleep.
     this.wakeSnoozed()
@@ -205,14 +207,23 @@ export class Inbox {
       try {
         this.send(JSON.parse(due.draft_json) as Draft, () => {
           if (!this.store.deleteScheduledSend(due.id)) throw new Error("scheduled send already handled")
-        })
+        }, true)
       } catch (error) {
         console.warn("scheduled send failed:", error instanceof Error ? error.message : error)
       }
     }
   }
 
-  send(draft: Draft, inTx?: () => void) {
+  send(draft: Draft, inTx?: () => void, bypassDelay = false) {
+    // Undo-send window: the draft is held as a scheduled send for a few seconds so z
+    // can cancel it. Persisted in SQLite (restart-safe) with an in-memory timer so it
+    // doesn't wait for the 30s sweep; sendScheduled bypasses this to actually deliver.
+    const delay = this.options.undoSendMs ?? 0
+    if (!bypassDelay && delay > 0) {
+      const scheduled = this.scheduleSend(draft, Date.now() + delay)
+      setTimeout(() => void this.sendScheduled(), delay + 150)
+      return { thread: null as Thread | null, scheduledId: scheduled.id }
+    }
     const now = Date.now()
     const existing = draft.threadId ? this.store.getThread(draft.threadId) : null
     const threadId = existing?.id ?? `local-${crypto.randomUUID()}`
@@ -256,7 +267,7 @@ export class Inbox {
     this.bus.publish({ type: "thread.updated", thread })
     this.publishStatus()
     void this.flush()
-    return { thread }
+    return { thread: thread as Thread | null }
   }
 
   flush() {

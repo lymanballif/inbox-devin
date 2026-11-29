@@ -315,7 +315,9 @@ function RecipientInput(props: { placeholder: string; value: string; onChange: (
     props.onChange(parts.join(",").replace(/^,/, "").trimStart() + ", ")
     setOpen(false)
   }
-  const tokens = (value: string) => value.split(/[,;]/).slice(0, -1).map((t) => t.trim().toLowerCase())
+  // Completed recipient tokens — split on whitespace as well since sendCompose treats
+  // space-separated addresses as separate recipients.
+  const tokens = (value: string) => value.split(/[,;]/).slice(0, -1).flatMap((t) => t.trim().toLowerCase().split(/\s+/)).filter(Boolean)
   const query = (value: string) => {
     props.onChange(value)
     clearTimeout(timer)
@@ -758,7 +760,7 @@ function Snippets() {
               <li data-testid="snippet-item" onClick={() => s.applySnippet(snippet.id)}>
                 {snippet.title}
                 <span class="keys">
-                  ;{snippet.shortcut} <kbd>{i() + 1}</kbd>
+                  <kbd>{i() + 1}</kbd>
                 </span>
               </li>
             )}

@@ -7,7 +7,7 @@ export type Api = {
   "GET /api/threads/:id": { response: ThreadDetail }
   "POST /api/actions": { body: Action; response: { undoId: string; threads: Thread[] } }
   "POST /api/undo": { body: { undoId: string }; response: { threads: Thread[] } }
-  "POST /api/send": { body: Draft; response: { thread: Thread } }
+  "POST /api/send": { body: Draft; response: { thread: Thread | null; scheduledId?: string } }
   "GET /api/drafts": { response: { drafts: PendingDraft[] } }
   "POST /api/drafts": { body: Draft; response: { draft: PendingDraft } }
   "POST /api/drafts/:id/send-edited": { body: Draft; response: { thread: Thread } }

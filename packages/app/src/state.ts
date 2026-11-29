@@ -44,6 +44,7 @@ const [state, setState] = createStore({
   sidebarThreads: [] as Thread[],
   sidebarContact: null as { email: string; name: string } | null,
   snippetList: [] as import("@inbox/schema").Snippet[],
+  undoableSend: null as { id: string; expiresAt: number } | null,
 })
 
 export { state }
@@ -228,6 +229,13 @@ export async function act(type: ActionType, options: { silent?: boolean; ids?: s
 }
 
 export async function undo() {
+  // A send inside its undo window cancels before any action undo.
+  const pendingSend = state.undoableSend
+  if (pendingSend && Date.now() < pendingSend.expiresAt) {
+    setState("undoableSend", null)
+    const cancelled = await client.cancelScheduledSend(pendingSend.id).then(() => true, () => false)
+    if (cancelled) return showToast("Send cancelled")
+  }
   const id = undoStack.pop()
   if (!id) return showToast("Nothing to undo")
   const result = await client.undo(id).catch(() => null)
@@ -364,12 +372,20 @@ export async function sendCompose() {
   const split = (value: string) => value.split(/[,;\s]+/).filter(Boolean)
   const draft: Draft = { threadId: compose.threadId, to: split(compose.to).map((email) => ({ name: "", email })), cc: split(compose.cc).map((email) => ({ name: "", email })), subject: compose.subject, body: compose.body }
   if (!draft.to.length) return showToast("Add a recipient")
+  // A half-typed autocomplete token (sas) must not silently become the recipient.
+  if (draft.to.some((p) => !p.email.includes("@"))) return showToast("Finish or remove the incomplete recipient")
   setState("compose", null)
   // An edited pending draft is consumed atomically with the send; if another window
   // already approved or discarded it, the send fails and the composer comes back.
   const request = compose.draftId ? client.sendEditedDraft(compose.draftId, draft) : client.send(draft)
   await request.then(
-    () => showToast("Sent"),
+    (result) => {
+      const scheduledId = (result as { scheduledId?: string }).scheduledId
+      if (scheduledId) {
+        setState("undoableSend", { id: scheduledId, expiresAt: Date.now() + 10_000 })
+        showToast("Sending… z to undo")
+      } else showToast("Sent")
+    },
     (error: Error) => {
       setState("compose", compose)
       showToast(`Send failed: ${error.message}`)
@@ -426,18 +442,22 @@ export async function toggleSidebar() {
 }
 
 export async function openSnippets() {
+  if (!state.compose) return showToast("Open the composer to insert a snippet")
   const snippets = (await client.snippets().catch(() => null))?.snippets ?? []
   if (!snippets.length) return showToast("No snippets yet — create one from the palette")
   setState("snippetList", snippets)
   setOverlay("snippets")
 }
 
-export function applySnippet(id: string) {
+export async function applySnippet(id: string) {
   const snippet = state.snippetList.find((snip) => snip.id === id)
   const compose = state.compose
   setOverlay(null)
   if (!snippet || !compose) return
-  const firstName = (compose.to.split(/[,;\s]+/)[0] ?? "").split("@")[0] ?? ""
+  const firstEmail = (compose.to.split(/[,;\s]+/)[0] ?? "").trim()
+  // Prefer the contact's real first name over the email username (Hi Tomás, not Hi tomas).
+  const contact = firstEmail.includes("@") ? await client.contacts(firstEmail).then((r) => r.contacts.find((c) => c.email.toLowerCase() === firstEmail.toLowerCase()), () => undefined) : undefined
+  const firstName = contact?.name.trim().split(/\s/)[0] || firstEmail.split("@")[0] || ""
   const body = snippet.body.replaceAll("{first_name}", firstName)
   updateCompose({ body: compose.body ? `${compose.body}\n${body}` : body, ...(compose.subject ? {} : { subject: snippet.subject }) })
 }
@@ -446,7 +466,7 @@ export async function createSnippetFromComposer() {
   const compose = state.compose
   if (!compose?.body.trim()) return showToast("Write the snippet body in the composer first")
   const shortcut = compose.body.trim().split(/\s/)[0]?.replace(/[^a-z0-9-]/gi, "").toLowerCase() || "snippet"
-  await client.saveSnippet({ shortcut: `${shortcut}-${Date.now() % 1000}`, title: compose.subject || shortcut, subject: compose.subject, body: compose.body })
+  await client.saveSnippet({ shortcut: `${shortcut}-${crypto.randomUUID().slice(0, 8)}`, title: compose.subject || shortcut, subject: compose.subject, body: compose.body })
   showToast("Snippet saved")
 }
 

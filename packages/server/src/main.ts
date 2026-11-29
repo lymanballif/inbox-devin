@@ -156,7 +156,7 @@ const plugins = await PluginHost.load(join(home, "plugins"), inbox)
 plugins.plugins.push({ plugin: workflowsPlugin(inbox), file: "(built-in)" })
 inbox.plugins = plugins
 plugins.errors.forEach((e) => console.warn(`plugin ${e.file} failed to load: ${e.error}`))
-await inbox.start()
+await inbox.start({ undoSendMs: Number(process.env.INBOX_UNDO_SEND_MS ?? '5000') })
 
 const port = Number(process.env.INBOX_PORT ?? DEFAULT_PORT)
 const hostname = process.env.INBOX_HOST ?? "127.0.0.1"
