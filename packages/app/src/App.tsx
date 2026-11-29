@@ -237,7 +237,9 @@ function swipeGestures(el: HTMLElement, thread: () => Thread) {
   el.addEventListener("touchend", (e) => {
     if (!tracking) return
     tracking = false
-    const dx = e.changedTouches[0]!.clientX - startX
+    // Degenerate touchend events (synthesized or interrupted) can carry no
+    // changedTouches; treat those as zero-travel rather than throwing.
+    const dx = (e.changedTouches[0]?.clientX ?? startX) - startX
     el.style.transform = ""
     el.style.background = ""
     if (Math.abs(dx) < 80) return
