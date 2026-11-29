@@ -1,4 +1,4 @@
-import type { Action, Draft, Event, SyncStatus, Thread, ThreadDetail, View } from "@inbox/schema"
+import type { Action, Draft, Event, PendingDraft, SyncStatus, Thread, ThreadDetail, View } from "@inbox/schema"
 
 export const DEFAULT_PORT = 4317
 
@@ -8,6 +8,10 @@ export type Api = {
   "POST /api/actions": { body: Action; response: { undoId: string; threads: Thread[] } }
   "POST /api/undo": { body: { undoId: string }; response: { threads: Thread[] } }
   "POST /api/send": { body: Draft; response: { thread: Thread } }
+  "GET /api/drafts": { response: { drafts: PendingDraft[] } }
+  "POST /api/drafts": { body: Draft; response: { draft: PendingDraft } }
+  "POST /api/drafts/:id/approve": { response: { thread: Thread } }
+  "DELETE /api/drafts/:id": { response: { ok: true } }
   "GET /api/search": { query: { q: string; limit?: number }; response: { threads: Thread[] } }
   "GET /api/status": { response: { account: { email: string; name: string }; sync: SyncStatus } }
   "POST /api/agent/ask": { body: { prompt: string; threadId?: string }; response: { answer: string } }

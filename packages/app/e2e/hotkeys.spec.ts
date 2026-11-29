@@ -76,3 +76,22 @@ test("g then Shift+# goes to Trash without trashing", async ({ page }) => {
   await expect(page.locator(".split.active")).toContainText("Trash")
   await expect(page.locator(`.row[data-id="${id}"]`)).toHaveCount(0)
 })
+
+test("agent draft appears in header and sends only after approval", async ({ page, request }) => {
+  const rpc = await request.post("/mcp", {
+    data: {
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: { name: "draft_mail", arguments: { to: ["alex@example.com"], subject: "Agent follow-up", body: "Checking in." } },
+    },
+  })
+  expect(rpc.ok()).toBe(true)
+  const pill = page.getByTestId("drafts-pill")
+  await expect(pill).toBeVisible()
+  await pill.click()
+  await expect(page.getByTestId("drafts")).toContainText("Agent follow-up")
+  await page.getByTestId("approve-draft").click()
+  await expect(page.getByTestId("toast")).toContainText(/approved/i)
+  await expect(pill).toHaveCount(0)
+})

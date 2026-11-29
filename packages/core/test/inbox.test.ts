@@ -125,3 +125,23 @@ test("undoing read restores only the messages that were unread", async () => {
   expect(inbox.thread(thread.id)!.messages.map((m) => m.unread)).toEqual(unreadBefore)
   expect(unreadBefore).toContain(false)
 })
+
+test("agent drafts stay pending until approved or discarded", async () => {
+  const { inbox, provider } = await setup()
+  const draft = inbox.saveDraft({ threadId: null, to: [{ name: "", email: "sam@example.com" }], cc: [], subject: "Check in", body: "Ready?" })
+  await inbox.flush()
+  expect(provider.sent).toHaveLength(0)
+  expect(inbox.drafts().map((d) => d.id)).toEqual([draft.id])
+
+  const approved = inbox.approveDraft(draft.id)
+  await inbox.flush()
+  expect(approved?.thread.sent).toBe(true)
+  expect(provider.sent).toHaveLength(1)
+  expect(inbox.drafts()).toHaveLength(0)
+  expect(inbox.approveDraft(draft.id)).toBeNull()
+
+  const second = inbox.saveDraft({ threadId: null, to: [{ name: "", email: "sam@example.com" }], cc: [], subject: "Drop", body: "Never mind" })
+  expect(inbox.discardDraft(second.id)).toBe(true)
+  expect(inbox.drafts()).toHaveLength(0)
+  expect(provider.sent).toHaveLength(1)
+})

@@ -38,6 +38,9 @@ export function App() {
       <Show when={s.state.overlay === "ask"}>
         <Ask />
       </Show>
+      <Show when={s.state.overlay === "drafts"}>
+        <Drafts />
+      </Show>
       <Show when={s.state.toast}>
         {(toast) => (
           <div class="toast" data-testid="toast">
@@ -95,6 +98,11 @@ function Header() {
         />
       </Show>
       <div class="tools">
+        <Show when={s.state.drafts.length > 0}>
+          <button class="pill" data-testid="drafts-pill" onClick={() => s.setOverlay("drafts")}>
+            {s.state.drafts.length} {s.state.drafts.length === 1 ? "draft" : "drafts"} to approve
+          </button>
+        </Show>
         <span class={`sync ${s.state.sync.state}`} title={`${s.state.sync.state}${s.state.sync.pending ? ` · ${s.state.sync.pending} pending` : ""}`} />
         <button class="icon" title="Search (/)" onClick={() => (s.state.search ? s.endSearch() : s.startSearch())}>
           ⌕
@@ -467,6 +475,42 @@ function Ask() {
       <Show when={s.state.answer}>
         <div class="answer">{s.state.answer}</div>
       </Show>
+    </Modal>
+  )
+}
+
+function Drafts() {
+  return (
+    <Modal class="palette">
+      <div
+        tabindex="-1"
+        data-testid="drafts"
+        ref={(el) => queueMicrotask(() => el.focus())}
+        onKeyDown={(e) => e.key === "Escape" && s.setOverlay(null)}
+      >
+        <h2>Drafts awaiting approval</h2>
+        <div class="draft-list">
+          <For each={s.state.drafts} fallback={<div class="empty">No pending drafts.</div>}>
+            {(draft) => (
+              <div class="draft-card" data-testid="draft-card">
+                <div class="draft-meta">
+                  <strong>{draft.subject || "(no subject)"}</strong>
+                  <span>To: {draft.to.map((a) => a.email).join(", ")}</span>
+                </div>
+                <div class="draft-body">{draft.body}</div>
+                <div class="draft-actions">
+                  <button class="primary" data-testid="approve-draft" onClick={() => void s.approveDraft(draft.id)}>
+                    Approve &amp; send
+                  </button>
+                  <button class="ghost" data-testid="discard-draft" onClick={() => void s.discardDraft(draft.id)}>
+                    Discard
+                  </button>
+                </div>
+              </div>
+            )}
+          </For>
+        </div>
+      </div>
     </Modal>
   )
 }

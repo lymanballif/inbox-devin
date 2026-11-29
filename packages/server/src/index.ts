@@ -41,6 +41,17 @@ async function route(inbox: Inbox, request: Request, url: URL) {
     return json(inbox.revert(String(body.undoId)))
   }
   if (method === "POST" && path === "/api/send") return json(inbox.send(parseDraft(await request.json())))
+  if (method === "GET" && path === "/api/drafts") return json({ drafts: inbox.drafts() })
+  if (method === "POST" && path === "/api/drafts") return json({ draft: inbox.saveDraft(parseDraft(await request.json()), "user") })
+  if (method === "POST" && path.startsWith("/api/drafts/") && path.endsWith("/approve")) {
+    const id = decodeURIComponent(path.slice("/api/drafts/".length, -"/approve".length))
+    const result = inbox.approveDraft(id)
+    return result ? json(result) : json({ error: "draft not found" }, 404)
+  }
+  if (method === "DELETE" && path.startsWith("/api/drafts/")) {
+    const id = decodeURIComponent(path.slice("/api/drafts/".length))
+    return inbox.discardDraft(id) ? json({ ok: true }) : json({ error: "draft not found" }, 404)
+  }
   if (method === "GET" && path === "/api/search")
     return json({ threads: inbox.search(url.searchParams.get("q") ?? "", Number(url.searchParams.get("limit") ?? 100)) })
   if (method === "GET" && path === "/api/status") return json({ account: inbox.account(), sync: inbox.syncStatus() })

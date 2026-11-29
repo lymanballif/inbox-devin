@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite"
-import type { Action, Message, Thread, View } from "@inbox/schema"
+import type { Action, Message, PendingDraft, Thread, View } from "@inbox/schema"
 import { threadInView, views } from "@inbox/schema"
 
 type ThreadRow = {
@@ -31,6 +31,17 @@ type MessageRow = {
   body: string
   date: number
   unread: number
+}
+
+type DraftRow = {
+  id: string
+  thread_id: string | null
+  to_json: string
+  cc_json: string
+  subject: string
+  body: string
+  source: "agent" | "user"
+  created_at: number
 }
 
 export type OutboxItem = { id: number; kind: "action" | "send"; payload: string; attempts: number }
@@ -81,6 +92,16 @@ export class Store {
         kind TEXT NOT NULL,
         payload TEXT NOT NULL,
         attempts INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS draft (
+        id TEXT PRIMARY KEY,
+        thread_id TEXT,
+        to_json TEXT NOT NULL,
+        cc_json TEXT NOT NULL,
+        subject TEXT NOT NULL,
+        body TEXT NOT NULL,
+        source TEXT NOT NULL,
         created_at INTEGER NOT NULL
       );
       CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -227,6 +248,36 @@ export class Store {
     this.db.query("UPDATE outbox SET attempts = attempts + 1 WHERE id = ?").run(id)
   }
 
+  listDrafts() {
+    return this.db.query<DraftRow, []>("SELECT * FROM draft ORDER BY created_at DESC").all().map(toDraft)
+  }
+
+  getDraft(id: string) {
+    const row = this.db.query<DraftRow, [string]>("SELECT * FROM draft WHERE id = ?").get(id)
+    return row ? toDraft(row) : null
+  }
+
+  putDraft(draft: PendingDraft) {
+    this.db
+      .query(
+        "INSERT OR REPLACE INTO draft (id, thread_id, to_json, cc_json, subject, body, source, created_at) VALUES ($id, $thread_id, $to, $cc, $subject, $body, $source, $created_at)",
+      )
+      .run({
+        $id: draft.id,
+        $thread_id: draft.threadId,
+        $to: JSON.stringify(draft.to),
+        $cc: JSON.stringify(draft.cc),
+        $subject: draft.subject,
+        $body: draft.body,
+        $source: draft.source,
+        $created_at: draft.createdAt,
+      })
+  }
+
+  deleteDraft(id: string) {
+    return this.db.query("DELETE FROM draft WHERE id = ?").run(id).changes > 0
+  }
+
   meta(key: string) {
     return this.db.query<{ value: string }, [string]>("SELECT value FROM meta WHERE key = ?").get(key)?.value ?? null
   }
@@ -301,6 +352,19 @@ function toMessage(row: MessageRow): Message {
     body: row.body,
     date: row.date,
     unread: !!row.unread,
+  }
+}
+
+function toDraft(row: DraftRow): PendingDraft {
+  return {
+    id: row.id,
+    threadId: row.thread_id,
+    to: JSON.parse(row.to_json),
+    cc: JSON.parse(row.cc_json),
+    subject: row.subject,
+    body: row.body,
+    source: row.source,
+    createdAt: row.created_at,
   }
 }
 

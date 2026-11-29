@@ -67,7 +67,33 @@ test("MCP lists and calls tools", async () => {
   const rpc = (method: string, params?: object) =>
     fetch(`${base}/mcp`, { method: "POST", body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) }).then((r) => r.json())
   const list = await rpc("tools/list")
-  expect(list.result.tools.map((t: { name: string }) => t.name)).toContain("search_mail")
+  const names = list.result.tools.map((t: { name: string }) => t.name)
+  expect(names).toContain("search_mail")
+  expect(names).toContain("draft_mail")
+  expect(names).not.toContain("send_mail")
   const call = await rpc("tools/call", { name: "search_mail", arguments: { query: "ramen" } })
   expect(JSON.parse(call.result.content[0].text)[0].subject).toBe("Lunch?")
+})
+
+test("MCP draft_mail requires explicit approval before sending", async () => {
+  const sentBefore = inbox.list("sent").threads.length
+  const call = await fetch(`${base}/mcp`, {
+    method: "POST",
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 2,
+      method: "tools/call",
+      params: { name: "draft_mail", arguments: { to: ["alex@example.com"], subject: "Hello", body: "Draft from agent" } },
+    }),
+  }).then((r) => r.json())
+  const payload = JSON.parse(call.result.content[0].text)
+  expect(payload.status).toBe("pending_approval")
+  expect(inbox.list("sent").threads.length).toBe(sentBefore)
+
+  const drafts = await fetch(`${base}/api/drafts`).then((r) => r.json())
+  expect(drafts.drafts.some((d: { id: string }) => d.id === payload.draft.id)).toBe(true)
+
+  const approve = await fetch(`${base}/api/drafts/${encodeURIComponent(payload.draft.id)}/approve`, { method: "POST" })
+  expect(approve.status).toBe(200)
+  expect(inbox.list("sent").threads.length).toBe(sentBefore + 1)
 })

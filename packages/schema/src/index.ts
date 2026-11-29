@@ -61,11 +61,15 @@ export type Draft = {
   body: string
 }
 
+export type PendingDraft = Draft & { id: string; createdAt: number; source: "agent" | "user" }
+
 export type SyncStatus = { state: "idle" | "syncing" | "offline" | "error"; pending: number; message?: string }
 
 export type Event =
   | { type: "thread.updated"; thread: Thread }
   | { type: "thread.removed"; id: string }
+  | { type: "draft.created"; draft: PendingDraft }
+  | { type: "draft.removed"; id: string }
   | { type: "sync.status"; status: SyncStatus }
 
 export function threadInView(thread: Thread, view: View, now = Date.now()) {

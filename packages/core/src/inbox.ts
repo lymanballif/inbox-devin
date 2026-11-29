@@ -1,4 +1,4 @@
-import type { Action, Draft, Message, SyncStatus, Thread, ThreadDetail, View } from "@inbox/schema"
+import type { Action, Draft, Message, PendingDraft, SyncStatus, Thread, ThreadDetail, View } from "@inbox/schema"
 import { applyAction } from "@inbox/schema"
 import { Bus } from "./bus.ts"
 import type { Provider } from "./provider.ts"
@@ -121,6 +121,35 @@ export class Inbox {
     this.publishStatus()
     void this.flush()
     return { threads }
+  }
+
+  drafts() {
+    return this.store.listDrafts()
+  }
+
+  saveDraft(draft: Draft, source: PendingDraft["source"] = "agent") {
+    const pending: PendingDraft = { ...draft, id: `draft-${crypto.randomUUID()}`, createdAt: Date.now(), source }
+    this.store.putDraft(pending)
+    this.bus.publish({ type: "draft.created", draft: pending })
+    return pending
+  }
+
+  approveDraft(id: string) {
+    const draft = this.store.transaction(() => {
+      const existing = this.store.getDraft(id)
+      if (!existing) return null
+      this.store.deleteDraft(id)
+      return existing
+    })
+    if (!draft) return null
+    this.bus.publish({ type: "draft.removed", id })
+    return this.send({ threadId: draft.threadId, to: draft.to, cc: draft.cc, subject: draft.subject, body: draft.body })
+  }
+
+  discardDraft(id: string) {
+    if (!this.store.deleteDraft(id)) return false
+    this.bus.publish({ type: "draft.removed", id })
+    return true
   }
 
   send(draft: Draft) {

@@ -1,12 +1,12 @@
 import { batch } from "solid-js"
 import { createStore } from "solid-js/store"
 import { createClient } from "@inbox/client"
-import type { Action, ActionType, Address, Draft, SyncStatus, Thread, ThreadDetail, View } from "@inbox/schema"
+import type { Action, ActionType, Address, Draft, PendingDraft, SyncStatus, Thread, ThreadDetail, View } from "@inbox/schema"
 import { applyAction, threadInView, views } from "@inbox/schema"
 
 export const client = createClient()
 
-export type Overlay = "palette" | "help" | "snooze" | "label" | "ask" | null
+export type Overlay = "palette" | "help" | "snooze" | "label" | "ask" | "drafts" | null
 export type ComposeState = { threadId: string | null; to: string; cc: string; subject: string; body: string }
 
 export const splits: View[] = ["important", "other"]
@@ -35,6 +35,7 @@ const [state, setState] = createStore({
   account: { name: "", email: "" } as Address,
   sync: { state: "idle", pending: 0 } as SyncStatus,
   answer: null as string | null,
+  drafts: [] as PendingDraft[],
   connected: false,
 })
 
@@ -50,8 +51,8 @@ export const targets = () => (state.selected.length ? state.selected : state.ope
 
 export async function boot() {
   client.subscribe(onEvent, () => setState("connected", true))
-  const [status] = await Promise.all([client.status(), loadView(state.view)])
-  setState({ account: status.account, sync: status.sync })
+  const [status, pending] = await Promise.all([client.status(), client.drafts(), loadView(state.view)])
+  setState({ account: status.account, sync: status.sync, drafts: pending.drafts })
   splits.filter((v) => v !== state.view).forEach((v) => void prefetchView(v))
 }
 
@@ -232,6 +233,9 @@ function recount() {
 
 function onEvent(event: Parameters<Parameters<typeof client.subscribe>[0]>[0]) {
   if (event.type === "sync.status") return setState("sync", event.status)
+  if (event.type === "draft.created")
+    return setState("drafts", (list) => (list.some((d) => d.id === event.draft.id) ? list : [event.draft, ...list]))
+  if (event.type === "draft.removed") return setState("drafts", (list) => list.filter((d) => d.id !== event.id))
   if (event.type === "thread.updated") {
     const id = event.thread.id
     if (state.details[id] && state.details[id]!.messageCount !== event.thread.messageCount)
@@ -306,6 +310,28 @@ export async function sendCompose() {
       setState("compose", compose)
       showToast(`Send failed: ${error.message}`)
     },
+  )
+}
+
+export async function approveDraft(id: string) {
+  await client.approveDraft(id).then(
+    () => {
+      setState("drafts", (list) => list.filter((d) => d.id !== id))
+      if (!state.drafts.length && state.overlay === "drafts") setState("overlay", null)
+      showToast("Draft approved and sent")
+    },
+    (error: Error) => showToast(`Approve failed: ${error.message}`),
+  )
+}
+
+export async function discardDraft(id: string) {
+  await client.discardDraft(id).then(
+    () => {
+      setState("drafts", (list) => list.filter((d) => d.id !== id))
+      if (!state.drafts.length && state.overlay === "drafts") setState("overlay", null)
+      showToast("Draft discarded")
+    },
+    (error: Error) => showToast(`Discard failed: ${error.message}`),
   )
 }
 

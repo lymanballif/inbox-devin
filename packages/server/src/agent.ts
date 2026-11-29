@@ -53,8 +53,8 @@ const tools = [
     },
   },
   {
-    name: "send_mail",
-    description: "Send an email. Provide to (array of emails), subject, body, and optional threadId to reply.",
+    name: "draft_mail",
+    description: "Create an email draft that waits for user approval before sending. Provide to (array of emails), subject, body, and optional threadId to reply.",
     inputSchema: {
       type: "object",
       properties: { to: { type: "array", items: { type: "string" } }, subject: { type: "string" }, body: { type: "string" }, threadId: { type: "string" } },
@@ -84,7 +84,7 @@ function callTool(inbox: Inbox, name: string, args: Record<string, unknown>) {
   if (name === "list_threads") return inbox.list(args.view as never, Number(args.limit ?? 50)).threads
   if (name === "get_thread") return inbox.thread(String(args.id))
   if (name === "apply_action") return inbox.act(parseAction(args)).threads
-  if (name === "send_mail") return inbox.send(parseDraft(args)).thread
+  if (name === "draft_mail") return { status: "pending_approval", draft: inbox.saveDraft(parseDraft(args), "agent") }
   throw new Error(`Unknown tool ${name}`)
 }
 
