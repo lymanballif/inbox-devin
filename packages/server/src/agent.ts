@@ -55,9 +55,11 @@ function callTool(inbox: Inbox, name: string, args: Record<string, unknown>) {
 // OpenAI/OpenRouter tool-calling shape for the in-app agent.
 const openAiTools = tools.map((tool) => ({ type: "function" as const, function: { name: tool.name, description: tool.description, parameters: tool.inputSchema } }))
 
+type ToolCall = { id: string; type: "function"; function: { name: string; arguments: string } }
+
 type ChatMessage =
   | { role: "system" | "user"; content: string }
-  | { role: "assistant"; content: string | null; tool_calls?: { id: string; type: "function"; function: { name: string; arguments: string } }[] }
+  | { role: "assistant"; content: string | null; tool_calls?: ToolCall[] }
   | { role: "tool"; tool_call_id: string; content: string }
 
 const MAX_TOOL_ROUNDS = 6
@@ -86,7 +88,7 @@ export async function ask(inbox: Inbox, prompt: string, threadId?: string) {
       body: JSON.stringify({ model: process.env.INBOX_AGENT_MODEL ?? "openrouter/auto", messages, tools: openAiTools }),
     })
     if (!response.ok) throw new HttpError(502, `Agent request failed: ${response.status}`)
-    const json = (await response.json()) as { choices?: { message?: ChatMessage & { content?: string | null } }[] }
+    const json = (await response.json()) as { choices?: { message?: { content?: string | null; tool_calls?: ToolCall[] } }[] }
     const message = json.choices?.[0]?.message
     if (!message) return ""
     messages.push({ role: "assistant", content: message.content ?? null, tool_calls: message.tool_calls })
