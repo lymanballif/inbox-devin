@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import { FakeProvider, Inbox, Store } from "@inbox/core"
+import type { Message, Thread } from "@inbox/schema"
 
 async function setup(extra = 20) {
   const provider = new FakeProvider({ now: Date.UTC(2026, 10, 29, 12), extra })
@@ -283,7 +284,7 @@ test("if_no_reply snooze cancels when a reply arrives", async () => {
   expect(inbox.thread(thread.id)!.snoozedUntil).not.toBeNull()
   // a reply from the other party cancels the reminder
   const reply = inbox.thread(thread.id)!.messages[0]!
-  ;(inbox as never as { ingest: (t: never[], m: never[]) => void }).ingest([], [
+  ;(inbox as unknown as { ingest: (t: Thread[], m: Message[]) => void }).ingest([], [
     { ...reply, id: `m-reply-${crypto.randomUUID()}`, from: { name: "Them", email: "them@example.com" }, date: Date.now() },
   ])
   expect(inbox.thread(thread.id)!.snoozedUntil).toBeNull()
@@ -294,7 +295,7 @@ test("if_no_reply snooze survives the user's own messages", async () => {
   const thread = inbox.list("important").threads[0]!
   inbox.act({ type: "snooze", threadIds: [thread.id], until: Date.now() + 3_600_000, mode: "if_no_reply" })
   const own = inbox.thread(thread.id)!.messages[0]!
-  ;(inbox as never as { ingest: (t: never[], m: never[]) => void }).ingest([], [
+  ;(inbox as unknown as { ingest: (t: Thread[], m: Message[]) => void }).ingest([], [
     { ...own, id: `m-own-${crypto.randomUUID()}`, from: inbox.account(), date: Date.now() },
   ])
   expect(inbox.thread(thread.id)!.snoozedUntil).not.toBeNull()
