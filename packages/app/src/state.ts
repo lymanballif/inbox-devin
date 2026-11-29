@@ -45,6 +45,7 @@ const [state, setState] = createStore({
   sidebarContact: null as { email: string; name: string } | null,
   snippetList: [] as import("@inbox/schema").Snippet[],
   undoableSend: null as { id: string; expiresAt: number; at: number; draft: Draft } | null,
+  accountFilter: null as string | null,
 })
 
 export { state }
@@ -54,7 +55,11 @@ const undoStack: string[] = []
 const undoTimestamps = new Map<string, number>()
 let toastTimer: ReturnType<typeof setTimeout> | undefined
 
-export const visible = () => state.search?.threads ?? state.threads
+export const visible = () => {
+  const all = state.search?.threads ?? state.threads
+  return state.accountFilter ? all.filter((t) => (t.accountId ?? "default") === state.accountFilter) : all
+}
+export const accounts = () => [...new Set(state.threads.map((t) => t.accountId ?? "default"))]
 export const current = () => visible()[state.cursor]
 export const targets = () => (state.selected.length ? state.selected : state.openId ? [state.openId] : current() ? [current()!.id] : [])
 
@@ -502,6 +507,14 @@ export async function createSnippetFromComposer() {
   const shortcut = compose.body.trim().split(/\s/)[0]?.replace(/[^a-z0-9-]/gi, "").toLowerCase() || "snippet"
   await client.saveSnippet({ shortcut: `${shortcut}-${crypto.randomUUID().slice(0, 8)}`, title: compose.subject || shortcut, subject: compose.subject, body: compose.body })
   showToast("Snippet saved")
+}
+
+export function filterAccount(index: number | null) {
+  const list = accounts()
+  const account = index === null ? null : list[index]
+  if (index !== null && !account) return showToast("No such account")
+  setState({ accountFilter: account ?? null, cursor: 0, selected: [] })
+  showToast(account ? `Account: ${account}` : "All accounts")
 }
 
 export async function unsubscribeCurrent() {

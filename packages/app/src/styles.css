@@ -148,3 +148,5 @@ kbd { font: 11px ui-monospace, monospace; padding: 1px 5px; border: 1px solid va
   .compose { right: 8px; left: 8px; bottom: 8px; width: auto; }
   .row { touch-action: pan-y; }
 }
+
+.account-filter { font-size: 11px; max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

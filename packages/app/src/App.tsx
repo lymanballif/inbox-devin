@@ -84,6 +84,13 @@ function Header() {
             <button class="icon" title="Command palette (⌘K)" onClick={() => s.setOverlay("palette")}>
               ☰
             </button>
+            <Show when={s.state.accountFilter}>
+              {(account) => (
+                <button class="pill account-filter" data-testid="account-filter" title="Clear account filter (0)" onClick={() => s.filterAccount(null)}>
+                  {account()}
+                </button>
+              )}
+            </Show>
             <For each={s.state.view === "important" || s.state.view === "other" ? s.splits : [s.state.view]}>
               {(view) => (
                 <button class="split" classList={{ active: s.state.view === view }} onClick={() => void s.loadView(view)}>
