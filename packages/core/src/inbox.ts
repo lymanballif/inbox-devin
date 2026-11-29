@@ -20,8 +20,15 @@ export class Inbox {
     readonly provider: Provider,
   ) {
     // Append-only ordered log of everything on the bus — the replication source for a second machine later.
+    // Best effort: publish runs after the mutation commits, so a logging failure must not
+    // propagate back into the API and make a committed action look failed (a retry would duplicate it).
     this.bus.subscribe((event) => {
-      if (event.type !== "sync.status") this.store.logEvent(event.type, event)
+      if (event.type === "sync.status") return
+      try {
+        this.store.logEvent(event.type, event)
+      } catch (error) {
+        console.warn("event log write failed:", error instanceof Error ? error.message : error)
+      }
     })
   }
 
