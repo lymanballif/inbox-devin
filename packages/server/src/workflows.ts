@@ -105,9 +105,6 @@ export function workflowsPlugin(inbox: Inbox): Plugin {
       return undefined
     },
     onMessageReceived: (message, target) => maybeAutoDraft(message, target),
-    commands: [
-      { id: "agent.briefing", title: "Agent: morning briefing", run: async (target) => console.log((await generateBriefing(target)).summary) },
-    ],
   }
 }
 
@@ -117,7 +114,7 @@ export async function generateBriefing(inbox: Inbox) {
   const waking = inbox.list("snoozed", 20).threads.filter((t) => (t.snoozedUntil ?? 0) < Date.now() + 24 * 3600 * 1000)
   const items = [
     ...unread.map((t) => ({ threadId: t.id, reason: "unread important", subject: t.subject, participants: t.participants })),
-    ...drafts.flatMap((d) => (d.threadId ? [{ threadId: d.threadId, reason: `draft waiting${d.reason ? `: ${d.reason}` : ""}`, subject: d.subject, participants: d.to }] : [])),
+    ...drafts.map((d) => ({ threadId: d.threadId ?? "", reason: `draft waiting${d.reason ? `: ${d.reason}` : ""}`, subject: d.subject, participants: d.to })),
     ...waking.map((t) => ({ threadId: t.id, reason: "snooze ending soon", subject: t.subject, participants: t.participants })),
   ]
   let summary = `${unread.length} unread important, ${drafts.length} drafts waiting, ${waking.length} snoozes ending soon.`
@@ -190,7 +187,7 @@ export function teachSplit(inbox: Inbox, email: string, important: boolean) {
   const pattern = email.toLowerCase()
   const rule = inbox.store.addSplitRule(pattern, important)
   // Reclassify existing threads from this sender in one transaction.
-  const affected = inbox.store.threadsWithContact(pattern, 500).filter((thread) => thread.important !== important && !thread.done)
+  const affected = inbox.store.threadsWithContact(pattern, 500).filter((thread) => thread.important !== important)
   inbox.store.transaction(() => {
     for (const thread of affected) inbox.store.putThread({ ...thread, important })
   })

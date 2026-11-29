@@ -502,13 +502,15 @@ function Ask() {
 
 function Drafts() {
   const [cursor, setCursor] = createSignal(0)
-  const focused = () => s.state.drafts[cursor()]
+  const clamped = () => Math.min(cursor(), s.state.drafts.length - 1)
+  const focused = () => s.state.drafts[clamped()]
+  const retreat = () => setCursor((i) => Math.min(i, Math.max(0, s.state.drafts.length - 2)))
   const keymap: Record<string, () => void> = {
     j: () => setCursor((i) => Math.min(i + 1, s.state.drafts.length - 1)),
     k: () => setCursor((i) => Math.max(i - 1, 0)),
-    Enter: () => focused() && void s.approveDraft(focused()!.id).then(() => setCursor((i) => Math.max(0, i - (cursor() >= s.state.drafts.length - 1 ? 1 : 0)))),
+    Enter: () => focused() && void s.approveDraft(focused()!.id).then(retreat),
     e: () => focused() && s.editDraft(focused()!.id),
-    d: () => focused() && void s.discardDraft(focused()!.id),
+    d: () => focused() && void s.discardDraft(focused()!.id).then(retreat),
   }
   return (
     <Modal class="palette">
@@ -518,6 +520,10 @@ function Drafts() {
         ref={(el) => queueMicrotask(() => el.focus())}
         onKeyDown={(e) => {
           if (e.key === "Escape") return s.setOverlay(null)
+          // Buttons handle their own Enter/click — running the keymap too would
+          // approve the highlighted draft while the user meant to edit or discard it.
+          if ((e.target as HTMLElement).tagName === "BUTTON") return
+          if (e.repeat && e.key === "Enter") return
           keymap[e.key]?.()
         }}
       >
@@ -561,7 +567,8 @@ function Drafts() {
 function Briefing() {
   const open = (threadId: string) => {
     s.setOverlay(null)
-    s.openThreadById(threadId)
+    if (threadId) return s.openThreadById(threadId)
+    s.setOverlay("drafts")
   }
   return (
     <Modal class="palette">

@@ -108,7 +108,7 @@ async function route(inbox: Inbox, request: Request, url: URL, pairingUrl?: stri
     return json({ threads: inbox.search(url.searchParams.get("q") ?? "", Number(url.searchParams.get("limit") ?? 100)) })
   if (method === "GET" && path === "/api/status") return json({ account: inbox.account(), sync: inbox.syncStatus() })
   if (method === "GET" && path === "/api/plugins") return json({ plugins: inbox.plugins?.info() ?? [] })
-  if (method === "GET" && path === "/api/agent/briefing") return json(await generateBriefing(inbox))
+  if (method === "POST" && path === "/api/agent/briefing") return json(await generateBriefing(inbox))
   if (method === "GET" && path === "/api/agent/activity") return json({ activity: inbox.store.agentActivity() })
   if (method === "POST" && path.startsWith("/api/threads/") && path.endsWith("/unsubscribe")) {
     const id = decodeURIComponent(path.slice("/api/threads/".length, -"/unsubscribe".length))

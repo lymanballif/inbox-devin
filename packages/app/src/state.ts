@@ -152,7 +152,7 @@ export function open(index = state.cursor) {
 export function openThreadById(id: string) {
   if (state.search) endSearch()
   const index = visible().findIndex((t) => t.id === id)
-  batch(() => setState({ openId: id, ...(index >= 0 ? { cursor: index } : {}) }))
+  batch(() => setState({ openId: id, selected: [], ...(index >= 0 ? { cursor: index } : {}) }))
   void ensureDetail(id)
   markReadOnOpen()
 }
@@ -162,7 +162,8 @@ export function close() {
 }
 
 function markReadOnOpen() {
-  const thread = visible()[state.cursor]
+  const id = state.openId
+  const thread = id ? (findThread(id) as Thread | null) : null
   if (thread?.unread) void act("read", { silent: true, ids: [thread.id] })
 }
 
