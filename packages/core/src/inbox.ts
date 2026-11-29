@@ -279,13 +279,21 @@ export class Inbox {
     // Locally-sent attachments never get provider-issued ids, so the download
     // endpoint can't fetch them upstream — persist the content up front under the
     // exact cache key the endpoint computes (sha256 of messageId/attachmentId).
+    // Best effort with private permissions: mail delivery is primary — if the cache
+    // is unwritable the message must still go out (the download just can't be served
+    // locally), and other local users must not read outgoing files through a
+    // traversable inbox directory.
     const dir = this.attachmentsDir
     if (draft.attachments?.length && dir) {
-      mkdirSync(dir, { recursive: true })
-      message.attachments?.forEach((att, i) => {
-        const key = createHash("sha256").update(`${message.id}/${att.id}`).digest("hex")
-        writeFileSync(join(dir, key), Buffer.from(draft.attachments![i]!.dataBase64, "base64"))
-      })
+      try {
+        mkdirSync(dir, { recursive: true, mode: 0o700 })
+        message.attachments?.forEach((att, i) => {
+          const key = createHash("sha256").update(`${message.id}/${att.id}`).digest("hex")
+          writeFileSync(join(dir, key), Buffer.from(draft.attachments![i]!.dataBase64, "base64"), { mode: 0o600 })
+        })
+      } catch (error) {
+        console.warn("attachment cache write failed:", error instanceof Error ? error.message : error)
+      }
     }
     const thread: Thread = existing
       ? { ...existing, messageCount: existing.messageCount + 1, lastDate: now, snippet: message.snippet, sent: true, ...(draft.attachments?.length ? { hasAttachment: true } : {}) }
