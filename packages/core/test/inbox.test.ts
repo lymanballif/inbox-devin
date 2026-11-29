@@ -104,3 +104,13 @@ test("wakeSnoozed re-announces threads whose reminder came due", async () => {
   inbox.wakeSnoozed(due)
   expect(woken).toEqual([id])
 })
+
+test("undoing a snooze on a done thread keeps it done", async () => {
+  const { inbox } = await setup()
+  const id = inbox.list("important").threads[0]!.id
+  inbox.act({ type: "done", threadIds: [id] })
+  const { undoId } = inbox.act({ type: "snooze", threadIds: [id], until: Date.now() + 60_000 })
+  inbox.revert(undoId)
+  expect(inbox.thread(id)).toMatchObject({ done: true })
+  expect(inbox.list("done").threads.some((t) => t.id === id)).toBe(true)
+})

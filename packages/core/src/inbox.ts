@@ -216,13 +216,14 @@ function inverseActions(now: Thread, prev: Thread): Action[] {
   const ids = [now.id]
   const flip = (changed: boolean, on: boolean, yes: Action["type"], no: Action["type"]): Action[] =>
     changed ? [{ type: on ? yes : no, threadIds: ids }] : []
+  // Snooze goes first: applying it clears `done`, so the done flip must come after.
   return [
+    ...(now.snoozedUntil !== prev.snoozedUntil ? [{ type: "snooze", threadIds: ids, until: prev.snoozedUntil ?? 0 } as Action] : []),
     ...flip(now.done !== prev.done, prev.done, "done", "undone"),
     ...flip(now.trashed !== prev.trashed, prev.trashed, "trash", "untrash"),
     ...flip(now.starred !== prev.starred, prev.starred, "star", "unstar"),
     ...flip(now.unread !== prev.unread, prev.unread, "unread", "read"),
     ...prev.labels.filter((l) => !now.labels.includes(l)).map((label): Action => ({ type: "label", threadIds: ids, label })),
     ...now.labels.filter((l) => !prev.labels.includes(l)).map((label): Action => ({ type: "unlabel", threadIds: ids, label })),
-    ...(now.snoozedUntil !== prev.snoozedUntil ? [{ type: "snooze", threadIds: ids, until: prev.snoozedUntil ?? 0 } as Action] : []),
   ]
 }
