@@ -339,6 +339,7 @@ export class Inbox {
   }
 
   private ingest(threads: Thread[], messages: Message[], accountId = "default") {
+    const freshThreadIds = new Set(messages.filter((m) => !this.store.hasMessage(m.id)).map((m) => m.threadId))
     // Multi-account providers can mint colliding ids (two Gmail accounts both have a
     // thread "18f…"), so non-default accounts are namespaced. Idempotent: poll re-ingests
     // must not double-prefix. The default account stays bare for single-install simplicity.
@@ -348,7 +349,9 @@ export class Inbox {
       // Local-only state survives provider refreshes: snoozes, reminders and local
       // labels are ours, and done/trash may have been applied locally but not yet synced.
       const preserve = stored ? { snoozedUntil: stored.snoozedUntil, snoozeMode: stored.snoozeMode, labels: stored.labels, done: stored.done, trashed: stored.trashed } : {}
-      return { ...thread, ...preserve, accountId, id: ns(thread.id) }
+      // A new reply unarchives: keeping the old done flag would hide the reply in Done.
+      const unarchive = freshThreadIds.has(ns(thread.id)) && stored?.done ? { done: false, trashed: false } : {}
+      return { ...thread, ...preserve, ...unarchive, accountId, id: ns(thread.id) }
     })
     messages = messages.map((message) => ({ ...message, accountId, id: ns(message.id), threadId: ns(message.threadId) }))
     // Only notify plugins about messages we haven't stored before.

@@ -165,7 +165,8 @@ export async function unsubscribeThread(inbox: Inbox, threadId: string): Promise
       // Redirects are followed manually: each hop's host is validated, so a public URL
       // can't bounce the request into private network services (SSRF).
       let current = url
-      for (let hops = 0; hops <= 3; hops++) {
+      let hops = 0
+      for (; hops <= 3; hops++) {
         const response = await fetch(current, {
           method: "POST",
           headers: { "content-type": "application/x-www-form-urlencoded" },
@@ -183,6 +184,7 @@ export async function unsubscribeThread(inbox: Inbox, threadId: string): Promise
         }
         break
       }
+      if (hops > 3) return { kind: "oneclick", url: https, done: false }
       inbox.store.logAgentRun("unsubscribe", threadId, "done", `One-click unsubscribe to ${url.hostname}`)
       return { kind: "oneclick", url: https, done: true }
     } catch {

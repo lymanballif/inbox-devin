@@ -132,10 +132,11 @@ export class GmailProvider implements Provider {
       unread: sorted.some((m) => m.unread),
       starred: labels.has("STARRED"),
       important: labels.has("IMPORTANT") || labels.has("INBOX"),
-      // Archived mail (no INBOX) is done; trash and sent map to their views.
+      // Archived mail (no INBOX) is done. Trash applies only when no inbox mail remains —
+      // one trashed message must not hide a conversation that still has inbox mail.
       done: !labels.has("INBOX"),
-      trashed: labels.has("TRASH"),
-      sent: labels.has("SENT") && !sorted.some((m) => m.unread),
+      trashed: labels.has("TRASH") && !labels.has("INBOX"),
+      sent: sorted.some((m) => ((m as Message & { labelIds?: string[] }).labelIds ?? []).includes("SENT")),
       snoozedUntil: null,
       labels: [],
       hasAttachment: sorted.some((m) => m.attachments?.length),
