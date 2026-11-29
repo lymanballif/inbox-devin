@@ -169,6 +169,12 @@ if (process.argv[2] === "auth") {
 }
 const { loadTokens } = await import("../../core/src/gmail/auth.ts")
 const gmailTokens = loadTokens(home)
+// Tokens exist but credentials don't: falling back to the demo provider here would
+// silently drop queued real sends — refuse to start instead.
+if (gmailTokens && !gmailClientId) {
+  console.error("Gmail is connected but INBOX_GMAIL_CLIENT_ID/SECRET are not set. Set them, or remove ~/.inbox/gmail-auth.json to use the demo mailbox.")
+  process.exit(1)
+}
 const provider = gmailTokens && gmailClientId
   ? await (await import("../../core/src/gmail/provider.ts")).GmailProvider.create(home, gmailTokens, gmailClientId, gmailClientSecret)
   : new FakeProvider()

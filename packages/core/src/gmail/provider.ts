@@ -27,8 +27,14 @@ export class GmailProvider implements Provider {
   static async create(home: string, tokens: GmailTokens, clientId: string, clientSecret: string, fetcher?: Fetcher): Promise<GmailProvider> {
     const provider = new GmailProvider(tokens, { name: tokens.email ?? "", email: tokens.email ?? "" }, { home, clientId, clientSecret, ...(fetcher ? { fetcher } : {}) })
     if (!provider.account.email) {
-      const profile = await provider.api<{ emailAddress: string }>("/profile")
-      ;(provider as { account: Address }).account = { name: "", email: profile.emailAddress }
+      try {
+        const profile = await provider.api<{ emailAddress: string }>("/profile")
+        ;(provider as { account: Address }).account = { name: "", email: profile.emailAddress }
+      } catch {
+        // Offline startup must still serve the cached mailbox; the first successful
+        // refresh/sync will fill the identity in.
+        console.warn("gmail profile unavailable (offline?) — serving cached mail")
+      }
     }
     return provider
   }
@@ -52,7 +58,7 @@ export class GmailProvider implements Provider {
     return (await response.json()) as T
   }
 
-  private async messageToInbox(raw: Record<string, unknown>): Promise<Message | null> {
+  private async messageToInbox(raw: Record<string, unknown>): Promise<(Message & { labelIds?: string[] }) | null> {
     const id = raw.id as string
     const threadId = raw.threadId as string
     const payload = raw.payload as { headers?: { name: string; value: string }[]; mimeType?: string; body?: { data?: string }; parts?: unknown[] }
@@ -106,6 +112,7 @@ export class GmailProvider implements Provider {
       },
       date: Number(raw.internalDate ?? Date.now()),
       unread: labelIds.includes("UNREAD"),
+      labelIds,
     }
   }
 
@@ -114,6 +121,7 @@ export class GmailProvider implements Provider {
     const last = sorted.at(-1)!
     const participants = new Map<string, Address>()
     for (const message of sorted) for (const p of [message.from, ...message.to, ...message.cc]) if (p.email) participants.set(p.email, p)
+    const labels = new Set(sorted.flatMap((m) => (m as Message & { labelIds?: string[] }).labelIds ?? []))
     return {
       id: last.threadId,
       subject: sorted.find((m) => m.subject)?.subject ?? "",
@@ -122,15 +130,15 @@ export class GmailProvider implements Provider {
       messageCount: sorted.length,
       lastDate: last.date,
       unread: sorted.some((m) => m.unread),
-      starred: false,
-      important: true,
-      done: false,
-      trashed: false,
-      sent: false,
+      starred: labels.has("STARRED"),
+      important: labels.has("IMPORTANT") || labels.has("INBOX"),
+      // Archived mail (no INBOX) is done; trash and sent map to their views.
+      done: !labels.has("INBOX"),
+      trashed: labels.has("TRASH"),
+      sent: labels.has("SENT") && !sorted.some((m) => m.unread),
       snoozedUntil: null,
       labels: [],
       hasAttachment: sorted.some((m) => m.attachments?.length),
-      ...(historyId ? {} : {}),
     } as Thread
   }
 

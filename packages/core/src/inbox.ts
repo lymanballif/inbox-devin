@@ -42,7 +42,10 @@ export class Inbox {
 
   async start(options: { pollMs?: number; flushMs?: number; snoozeMs?: number; undoSendMs?: number } = {}) {
     this.options = options
-    if (!this.store.meta("synced")) await this.initialSync()
+    // The sync watermark is per provider account: connecting Gmail to a database that
+    // only ever saw the demo provider must import, not skip.
+    const providerKey = `synced:${[...this.providers.values()].map((p) => p.account.email || "?").join(",")}`
+    if (!this.store.meta(providerKey)) await this.initialSync()
     // Catch up reminders that came due while the server was off or asleep.
     this.wakeSnoozed()
     void this.sendScheduled()
@@ -71,7 +74,7 @@ export class Inbox {
     this.setStatus({ state: "syncing" })
     for (const [accountId, provider] of this.providers)
       for await (const batch of provider.initialSync()) this.ingest(batch.threads, batch.messages, accountId)
-    this.store.setMeta("synced", String(Date.now()))
+    this.store.setMeta(`synced:${[...this.providers.values()].map((p) => p.account.email || "?").join(",")}`, String(Date.now()))
     this.setStatus({ state: "idle" })
   }
 
@@ -243,6 +246,14 @@ export class Inbox {
     const now = Date.now()
     const existing = draft.threadId ? this.store.getThread(draft.threadId) : null
     const accountProvider = (existing?.accountId && this.providers.get(existing.accountId)) || this.provider
+    // Threading headers: Gmail (and other clients) attach replies reliably only when
+    // In-Reply-To/References reference the original Message-ID chain.
+    if (!draft.inReplyTo && existing) {
+      const lastMessage = this.store.messages(existing.id).at(-1)
+      if (lastMessage?.headers?.messageId) {
+        draft = { ...draft, inReplyTo: lastMessage.headers.messageId, ...(lastMessage.headers.references ? { references: `${lastMessage.headers.references} ${lastMessage.headers.messageId}` } : {}) }
+      }
+    }
     const threadId = existing?.id ?? `local-${crypto.randomUUID()}`
     const message: Message = {
       id: `local-${crypto.randomUUID()}`,
@@ -279,7 +290,7 @@ export class Inbox {
       inTx?.()
       this.store.putThread(thread)
       this.store.putMessage(message)
-      this.store.enqueue("send", { ...draft, threadId: existing?.id ?? null, accountId: existing?.accountId ?? "default" })
+      this.store.enqueue("send", { ...draft, threadId: existing?.id ?? null, accountId: existing?.accountId ?? "default", __localThreadId: threadId })
     })
     this.bus.publish({ type: "thread.updated", thread })
     this.publishStatus()
@@ -302,7 +313,12 @@ export class Inbox {
       const payload = JSON.parse(item.payload)
       const route = (payload.accountId && this.providers.get(payload.accountId)) || this.provider
       const ok = await (item.kind === "send"
-        ? route.send(payload)
+        ? route.send(payload).then((result: { messageId: string; threadId: string }) => {
+            // Reconcile provisional ids: a new conversation exists locally as local-<uuid>
+            // until the provider mints its real id; rekey so replies and resync attach.
+            const target = payload.__localThreadId as string | undefined
+            if (!payload.threadId && result.threadId && target && target !== result.threadId) this.store.rekeyThread(target, result.threadId)
+          })
         : route.apply(payload)
       ).then(
         () => true,
@@ -327,7 +343,13 @@ export class Inbox {
     // thread "18f…"), so non-default accounts are namespaced. Idempotent: poll re-ingests
     // must not double-prefix. The default account stays bare for single-install simplicity.
     const ns = (id: string) => (accountId === "default" || id.startsWith(`${accountId}:`) ? id : `${accountId}:${id}`)
-    threads = threads.map((thread) => ({ ...thread, accountId, id: ns(thread.id) }))
+    threads = threads.map((thread) => {
+      const stored = this.store.getThread(ns(thread.id))
+      // Local-only state survives provider refreshes: snoozes, reminders and local
+      // labels are ours, and done/trash may have been applied locally but not yet synced.
+      const preserve = stored ? { snoozedUntil: stored.snoozedUntil, snoozeMode: stored.snoozeMode, labels: stored.labels, done: stored.done, trashed: stored.trashed } : {}
+      return { ...thread, ...preserve, accountId, id: ns(thread.id) }
+    })
     messages = messages.map((message) => ({ ...message, accountId, id: ns(message.id), threadId: ns(message.threadId) }))
     // Only notify plugins about messages we haven't stored before.
     const fresh = messages.filter((message) => !this.store.hasMessage(message.id))

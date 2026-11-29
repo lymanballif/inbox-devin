@@ -106,7 +106,13 @@ export async function runOAuthFlow(home: string, clientId: string, clientSecret:
   if (!tokenResponse.ok) throw new Error(`code exchange failed: ${tokenResponse.status} ${await tokenResponse.text()}`)
   const data = (await tokenResponse.json()) as { access_token: string; refresh_token: string; expires_in: number }
   if (!data.refresh_token) throw new Error("no refresh token — revoke app access in Google settings and try again")
-  const tokens: GmailTokens = { access_token: data.access_token, refresh_token: data.refresh_token, expires_at: Date.now() + data.expires_in * 1000 }
+  // Fetch the address once so restarts never need a live network for the profile.
+  let email: string | undefined
+  try {
+    const profile = await fetch("https://gmail.googleapis.com/gmail/v1/users/me/profile", { headers: { authorization: `Bearer ${data.access_token}` } })
+    if (profile.ok) email = ((await profile.json()) as { emailAddress: string }).emailAddress
+  } catch {}
+  const tokens: GmailTokens = { access_token: data.access_token, refresh_token: data.refresh_token, expires_at: Date.now() + data.expires_in * 1000, ...(email ? { email } : {}) }
   saveTokens(home, tokens)
   return tokens
 }

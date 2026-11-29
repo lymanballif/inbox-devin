@@ -254,6 +254,15 @@ export class Store {
       .map(toMessage)
   }
 
+  // After a send, the provider's real thread/message ids replace the provisional local
+  // ones so future replies and syncs attach to the same conversation.
+  rekeyThread(oldId: string, newId: string, messageMap?: Map<string, string>) {
+    if (oldId === newId) return
+    this.db.run("UPDATE thread SET id = ? WHERE id = ?", [newId, oldId])
+    this.db.run("UPDATE message SET thread_id = ? WHERE thread_id = ?", [newId, oldId])
+    if (messageMap) for (const [oldMid, newMid] of messageMap) this.db.run("UPDATE message SET id = ? WHERE id = ?", [newMid, oldMid])
+  }
+
   putThread(thread: Thread) {
     this.db
       .query(
