@@ -23,7 +23,7 @@ export const commands: Command[] = [
   { id: "prevSplit", title: "Previous split", keys: ["shift+Tab"], scope: "list", group: "Navigate", run: nextSplit(-1) },
   { id: "done", title: "Mark done", keys: ["e", "y"], scope: "mail", group: "Triage", run: () => void s.act("done") },
   { id: "undone", title: "Mark not done", keys: ["E", "shift+y"], scope: "mail", group: "Triage", run: () => void s.act("undone") },
-  { id: "trash", title: "Trash", keys: ["#", "Delete"], scope: "mail", group: "Triage", run: () => void s.act(s.state.view === "trash" ? "untrash" : "trash") },
+  { id: "trash", title: "Trash", keys: ["#", "Delete"], scope: "mail", group: "Triage", run: () => s.toggle("trash", "untrash", (t) => t.trashed) },
   { id: "untrash", title: "Move out of trash", keys: [], scope: "mail", group: "Triage", run: () => void s.act("untrash") },
   { id: "star", title: "Star / unstar", keys: ["s"], scope: "mail", group: "Triage", run: () => s.toggle("star", "unstar", (t) => t.starred) },
   { id: "unread", title: "Mark read / unread", keys: ["u"], scope: "mail", group: "Triage", run: () => s.toggle("unread", "read", (t) => t.unread) },
