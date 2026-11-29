@@ -1,6 +1,7 @@
 import type { Action, Draft, Message, PendingDraft, SyncStatus, Thread, ThreadDetail, View } from "@inbox/schema"
 import { applyAction } from "@inbox/schema"
 import { Bus } from "./bus.ts"
+import type { PluginHost } from "./plugins.ts"
 import type { Provider } from "./provider.ts"
 import { Store } from "./store.ts"
 
@@ -8,6 +9,7 @@ const UNDO_LIMIT = 100
 
 export class Inbox {
   readonly bus = new Bus()
+  plugins?: PluginHost
   private undo = new Map<string, { threads: Thread[]; unreadIds: string[] }>()
   private status: SyncStatus = { state: "idle", pending: 0 }
   private timers: ReturnType<typeof setInterval>[] = []
@@ -16,7 +18,12 @@ export class Inbox {
   constructor(
     readonly store: Store,
     readonly provider: Provider,
-  ) {}
+  ) {
+    // Append-only ordered log of everything on the bus — the replication source for a second machine later.
+    this.bus.subscribe((event) => {
+      if (event.type !== "sync.status") this.store.logEvent(event.type, event)
+    })
+  }
 
   async start(options: { pollMs?: number; flushMs?: number; snoozeMs?: number } = {}) {
     if (!this.store.meta("synced")) await this.initialSync()
@@ -237,11 +244,20 @@ export class Inbox {
   }
 
   private ingest(threads: Thread[], messages: Message[]) {
+    // Only notify plugins about messages we haven't stored before.
+    const fresh = messages.filter((message) => !this.store.hasMessage(message.id))
+    const classified = this.plugins
+      ? threads.map((thread) => {
+          const verdict = this.plugins!.classify(thread)
+          return verdict === undefined || verdict === thread.important ? thread : { ...thread, important: verdict }
+        })
+      : threads
     this.store.transaction(() => {
-      threads.forEach((thread) => this.store.putThread(thread))
+      classified.forEach((thread) => this.store.putThread(thread))
       messages.forEach((message) => this.store.putMessage(message))
     })
-    threads.forEach((thread) => this.bus.publish({ type: "thread.updated", thread }))
+    classified.forEach((thread) => this.bus.publish({ type: "thread.updated", thread }))
+    if (fresh.length && this.plugins) void this.plugins.notifyReceived(fresh)
   }
 
   private setStatus(status: Partial<SyncStatus>) {

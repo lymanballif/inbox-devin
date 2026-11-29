@@ -15,6 +15,8 @@ export type Api = {
   "GET /api/search": { query: { q: string; limit?: number }; response: { threads: Thread[] } }
   "GET /api/status": { response: { account: { email: string; name: string }; sync: SyncStatus } }
   "POST /api/agent/ask": { body: { prompt: string; threadId?: string }; response: { answer: string } }
+  "GET /api/plugins": { response: { plugins: { name: string; file: string; commands: { id: string; title: string }[]; error?: string }[] } }
+  "POST /api/plugins/commands/:id": { response: { ok: true } }
 }
 
 export type EventStreamMessage = Event

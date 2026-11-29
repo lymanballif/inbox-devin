@@ -328,9 +328,21 @@ function Modal(props: { children: unknown; class?: string }) {
 function Palette() {
   const [query, setQuery] = createSignal("")
   const [index, setIndex] = createSignal(0)
+  type Entry = { title: string; keys: string[]; run: () => void }
+  const all = createMemo<Entry[]>(() => [
+    ...commands.filter((c) => c.id !== "palette"),
+    ...s.state.pluginCommands.map((c) => ({
+      title: c.title,
+      keys: [] as string[],
+      run: () => void s.client.runPluginCommand(c.id).then(
+        () => s.showToast(`Ran: ${c.title}`),
+        (error: Error) => s.showToast(`Plugin command failed: ${error.message}`),
+      ),
+    })),
+  ])
   const matches = createMemo(() => {
     const q = query().toLowerCase()
-    return commands.filter((c) => c.id !== "palette" && fuzzy(c.title.toLowerCase(), q))
+    return all().filter((c) => fuzzy(c.title.toLowerCase(), q))
   })
   const run = (i: number) => {
     const command = matches()[i]

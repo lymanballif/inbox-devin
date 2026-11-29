@@ -37,6 +37,7 @@ const [state, setState] = createStore({
   answer: null as string | null,
   drafts: [] as PendingDraft[],
   connected: false,
+  pluginCommands: [] as { id: string; title: string }[],
 })
 
 export { state }
@@ -64,6 +65,8 @@ export async function boot() {
   const [status, pending] = await Promise.all([client.status(), client.drafts(), loadView(state.view)])
   setState({ account: status.account, sync: status.sync, drafts: pending.drafts })
   splits.filter((v) => v !== state.view).forEach((v) => void prefetchView(v))
+  const plugins = await client.plugins().catch(() => null)
+  if (plugins) setState("pluginCommands", plugins.plugins.flatMap((p) => p.commands))
 }
 
 let everConnected = false

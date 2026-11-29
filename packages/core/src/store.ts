@@ -108,6 +108,12 @@ export class Store {
         created_at INTEGER NOT NULL
       );
       CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS event_log (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        type TEXT NOT NULL,
+        payload TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      );
     `)
     // Migrate pre-backoff outbox tables.
     const columns = this.db.query<{ name: string }, []>("PRAGMA table_info(outbox)").all().map((c) => c.name)
@@ -197,6 +203,10 @@ export class Store {
         $labels: JSON.stringify(thread.labels),
         $has_attachment: +thread.hasAttachment,
       })
+  }
+
+  hasMessage(id: string) {
+    return this.db.query("SELECT 1 FROM message WHERE id = ?").get(id) !== null
   }
 
   putMessage(message: Message) {
@@ -312,6 +322,18 @@ export class Store {
 
   setMeta(key: string, value: string) {
     this.db.query("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)").run(key, value)
+  }
+
+  logEvent(type: string, payload: unknown, now = Date.now()) {
+    this.db.query("INSERT INTO event_log (type, payload, created_at) VALUES (?, ?, ?)").run(type, JSON.stringify(payload), now)
+  }
+
+  events(after = 0, limit = 500) {
+    return this.db
+      .query<{ id: number; type: string; payload: string; created_at: number }, [number, number]>(
+        "SELECT * FROM event_log WHERE id > ? ORDER BY id LIMIT ?",
+      )
+      .all(after, limit)
   }
 
   transaction<T>(fn: () => T) {

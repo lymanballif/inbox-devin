@@ -71,6 +71,12 @@ async function route(inbox: Inbox, request: Request, url: URL) {
   if (method === "GET" && path === "/api/search")
     return json({ threads: inbox.search(url.searchParams.get("q") ?? "", Number(url.searchParams.get("limit") ?? 100)) })
   if (method === "GET" && path === "/api/status") return json({ account: inbox.account(), sync: inbox.syncStatus() })
+  if (method === "GET" && path === "/api/plugins") return json({ plugins: inbox.plugins?.info() ?? [] })
+  if (method === "POST" && path.startsWith("/api/plugins/commands/")) {
+    const id = decodeURIComponent(path.slice("/api/plugins/commands/".length))
+    if (!inbox.plugins) return json({ error: "no plugins loaded" }, 404)
+    return (await inbox.plugins.runCommand(id)) ? json({ ok: true }) : json({ error: "command not found" }, 404)
+  }
   if (method === "POST" && path === "/api/agent/ask") {
     const body = (await request.json()) as { prompt?: string; threadId?: string }
     return json({ answer: await ask(inbox, String(body.prompt ?? ""), body.threadId) })

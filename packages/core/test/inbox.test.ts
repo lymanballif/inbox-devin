@@ -206,3 +206,59 @@ test("wakeSnoozed catches reminders that expired while the server was down", asy
   inbox.wakeSnoozed()
   expect(woken).toEqual([])
 })
+
+test("plugins classify at ingest, receive new messages, and run commands", async () => {
+  const { mkdtempSync, writeFileSync } = await import("node:fs")
+  const { tmpdir } = await import("node:os")
+  const { join } = await import("node:path")
+  const { PluginHost } = await import("@inbox/core")
+  const dir = mkdtempSync(join(tmpdir(), "inbox-plugins-"))
+  writeFileSync(
+    join(dir, "test-plugin.ts"),
+    `export default {
+      name: "test-plugin",
+      classify(thread) { if (thread.subject === "Lunch?") return false },
+      onMessageReceived(message, inbox) { globalThis.__received = (globalThis.__received ?? 0) + 1 },
+      commands: [{ id: "mark-all-read", title: "Mark everything read", run(inbox) {
+        const ids = inbox.list("important").threads.filter((t) => t.unread).map((t) => t.id)
+        if (ids.length) inbox.act({ type: "read", threadIds: ids })
+      } }],
+    }`,
+  )
+  writeFileSync(join(dir, "broken.ts"), `throw new Error("bad plugin")`)
+
+  const provider = new FakeProvider({ now: Date.UTC(2026, 10, 29, 12), extra: 5 })
+  const inbox = new Inbox(new Store(), provider)
+  const host = await PluginHost.load(dir, inbox)
+  inbox.plugins = host
+  expect(host.errors).toHaveLength(1)
+  expect(host.errors[0]!.error).toBe("bad plugin")
+
+  await inbox.initialSync()
+  // classify demoted "Lunch?" out of important.
+  expect(inbox.list("important").threads.some((t) => t.subject === "Lunch?")).toBe(false)
+  expect(inbox.list("other").threads.some((t) => t.subject === "Lunch?")).toBe(true)
+  // onMessageReceived fired for freshly ingested messages.
+  expect((globalThis as never as { __received: number }).__received).toBeGreaterThan(0)
+  // info lists commands and the load error.
+  const info = host.info()
+  expect(info.find((p) => p.name === "test-plugin")!.commands[0]).toEqual({ id: "mark-all-read", title: "Mark everything read" })
+  // runCommand executes against the live inbox.
+  expect(inbox.list("important").threads.some((t) => t.unread)).toBe(true)
+  expect(await host.runCommand("mark-all-read")).toBe(true)
+  expect(inbox.list("important").threads.some((t) => t.unread)).toBe(false)
+  expect(await host.runCommand("missing")).toBe(false)
+  delete (globalThis as never as { __received?: number }).__received
+})
+
+test("event log records thread updates in order", async () => {
+  const { inbox } = await setup()
+  const before = inbox.store.events().map((e) => e.id).at(-1) ?? 0
+  const id = inbox.list("important").threads[0]!.id
+  inbox.act({ type: "star", threadIds: [id] })
+  const entries = inbox.store.events(before)
+  expect(entries.length).toBeGreaterThan(0)
+  expect(entries.at(-1)!.type).toBe("thread.updated")
+  expect(JSON.parse(entries.at(-1)!.payload).thread.id).toBe(id)
+  expect(entries.map((e) => e.id)).toEqual([...entries.map((e) => e.id)].sort((a, b) => a - b))
+})
