@@ -27,12 +27,17 @@ test("rejects non-loopback hosts without a token", async () => {
   expect(ok.status).toBe(200)
 })
 
-test("LAN peers spoofing a localhost Host header still need a token", async () => {
+test("LAN peers require HTTPS and a token even when spoofing localhost Host", async () => {
   const handler = createHandler(inbox, { token: "secret" })
   const lan = { requestIP: () => ({ address: "192.168.1.9" }) }
-  expect((await handler(new Request("http://localhost:4317/api/threads"), lan)).status).toBe(401)
-  const paired = new Request("http://localhost:4317/api/threads", { headers: { authorization: "Bearer secret" } })
+  expect((await handler(new Request("http://localhost:4317/api/threads", { headers: { authorization: "Bearer secret" } }), lan)).status).toBe(403)
+  expect((await handler(new Request("http://192.168.1.5:4317/pair?token=secret"), lan)).status).toBe(403)
+  expect((await handler(new Request("https://localhost:4317/api/threads"), lan)).status).toBe(401)
+  const paired = new Request("https://localhost:4317/api/threads", { headers: { authorization: "Bearer secret" } })
   expect((await handler(paired, lan)).status).toBe(200)
+  const pairRes = await handler(new Request("https://192.168.1.5:4317/pair?token=secret"), lan)
+  expect(pairRes.status).toBe(302)
+  expect(pairRes.headers.get("set-cookie")).toContain("Secure")
 })
 
 test("rejects cross-origin writes", async () => {

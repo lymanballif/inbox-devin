@@ -10,9 +10,11 @@ export type ServerOptions = { token: string; staticDir?: string }
 export function createHandler(inbox: Inbox, options: ServerOptions) {
   return async (request: Request, server?: Peer) => {
     const url = new URL(request.url)
-    if (url.pathname === "/pair") return pair(url, options.token)
+    if (url.pathname === "/pair") return pair(url, options.token, server?.requestIP(request)?.address)
     if (url.pathname.startsWith("/api/") || url.pathname === MCP_PATH) {
-      if (!authorized(request, url, options.token, server?.requestIP(request)?.address)) return json({ error: "unauthorized" }, 401)
+      const peer = server?.requestIP(request)?.address ?? "127.0.0.1"
+      if (!LOOPBACK.includes(peer) && url.protocol !== "https:") return json({ error: "LAN access requires HTTPS" }, 403)
+      if (!authorized(request, url, options.token, peer)) return json({ error: "unauthorized" }, 401)
       if (crossSite(request)) return json({ error: "cross-origin request rejected" }, 403)
       return route(inbox, request, url).catch((error: Error) =>
         json({ error: error.message }, error instanceof HttpError ? error.status : 400),
@@ -106,11 +108,13 @@ function crossSite(request: Request) {
   return origin !== null && URL.canParse(origin) && new URL(origin).host !== request.headers.get("host")
 }
 
-function pair(url: URL, token: string) {
+function pair(url: URL, token: string, peer = "127.0.0.1") {
+  if (!LOOPBACK.includes(peer) && url.protocol !== "https:") return new Response("LAN pairing requires HTTPS", { status: 403 })
   if (url.searchParams.get("token") !== token) return new Response("invalid pairing token", { status: 401 })
+  const secure = url.protocol === "https:" ? "; Secure" : ""
   return new Response(null, {
     status: 302,
-    headers: { location: "/", "set-cookie": `inbox_token=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000` },
+    headers: { location: "/", "set-cookie": `inbox_token=${token}; Path=/; HttpOnly; SameSite=Strict${secure}; Max-Age=31536000` },
   })
 }
 
