@@ -134,11 +134,15 @@ fn row_el(thread: &Thread, selected: bool, t: tok::Theme) -> El {
     let left = text(format!("{unread_dot}{}{count}", names(thread)))
         .font(type_::BODY)
         .color(if thread.unread { t.text } else { t.text_secondary })
-        .w(190.0);
+        .w(190.0)
+        .truncate();
     let middle = text(format!("{} — {star}{}{attach}", thread.subject, thread.snippet))
         .font(if thread.unread { TextStyle { weight: 700.0, ..type_::BODY } } else { type_::BODY })
         .color(if thread.unread { t.text } else { t.text_secondary })
-        .grow(1.0);
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .truncate();
     let right = text(ago(thread.last_date)).font(type_::LABEL).color(t.text_secondary);
     row()
         .key(format!("row-{id}"))
