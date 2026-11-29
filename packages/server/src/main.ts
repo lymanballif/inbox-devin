@@ -15,6 +15,20 @@ function lanAddresses() {
     .map((n) => n.address)
 }
 
+// Rank addresses a phone can actually reach first: typical home subnets before VM bridges
+// and other virtual interfaces. Plain lexicographic sorting would pick e.g. a docker bridge.
+function lanRank(address: string) {
+  if (address.startsWith("192.168.")) return 0
+  if (address.startsWith("10.")) return 1
+  const second = Number(address.split(".")[1])
+  if (address.startsWith("172.") && second >= 16 && second <= 31) return 2
+  return 3
+}
+
+function reachableLan() {
+  return lanAddresses().sort((a, b) => lanRank(a) - lanRank(b) || a.localeCompare(b))
+}
+
 function runOpenssl(args: string[], hostname: string) {
   const result = Bun.spawnSync(["openssl", ...args])
   if (result.exitCode !== 0)
@@ -66,7 +80,7 @@ function resolveTls(home: string, hostname: string) {
   const certPath = join(home, "tls-cert.pem")
   const keyPath = join(home, "tls-key.pem")
   const sansPath = join(home, "tls-sans")
-  const hosts = hostname === "0.0.0.0" ? lanAddresses().sort() : [hostname]
+  const hosts = hostname === "0.0.0.0" ? reachableLan() : [hostname]
   const needed = hosts.map((host) => `${isIP(host) ? "IP" : "DNS"}:${host}`)
   const saved = existsSync(sansPath) ? readFileSync(sansPath, "utf8").trim().split(",") : []
   const covered = needed.every((san) => saved.includes(san))
@@ -146,8 +160,8 @@ const port = Number(process.env.INBOX_PORT ?? DEFAULT_PORT)
 const hostname = process.env.INBOX_HOST ?? "127.0.0.1"
 const tls = resolveTls(home, hostname)
 const scheme = tls ? "https" : "http"
-// Prefer the first current LAN address for pairing; it is covered by the leaf cert because hosts are sorted the same way.
-const lan = hostname === "0.0.0.0" ? lanAddresses().sort()[0] : LOOPBACK_HOSTS.includes(hostname) ? undefined : hostname
+// Pairing advertises the most reachable LAN address; the leaf cert covers every LAN address as a SAN.
+const lan = hostname === "0.0.0.0" ? reachableLan()[0] : LOOPBACK_HOSTS.includes(hostname) ? undefined : hostname
 const pairingUrl = lan ? `${scheme}://${lan}:${port}/pair?token=${token}` : undefined
 const server = Bun.serve({
   port,
@@ -160,6 +174,9 @@ const server = Bun.serve({
 console.log(`inbox server on ${scheme}://${server.hostname}:${server.port}`)
 if (pairingUrl) {
   console.log(`pair a phone: ${pairingUrl}`)
+  const alternates = hostname === "0.0.0.0" ? reachableLan().slice(1) : []
+  if (alternates.length)
+    console.log(`if that address is unreachable from the phone, try: ${alternates.map((a) => `${scheme}://${a}:${port}/pair?token=${token}`).join("  ")}`)
   const QRCode = await import("qrcode")
   console.log(await QRCode.default.toString(pairingUrl, { type: "terminal", small: true }))
 }
