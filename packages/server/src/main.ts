@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { homedir, networkInterfaces } from "node:os"
 import { join } from "node:path"
 import { FakeProvider, Inbox, Store } from "@inbox/core"
@@ -14,6 +14,14 @@ function lanAddresses() {
     .map((n) => n.address)
 }
 
+function runOpenssl(args: string[], hostname: string) {
+  const result = Bun.spawnSync(["openssl", ...args])
+  if (result.exitCode !== 0)
+    throw new Error(
+      `Refusing to serve cleartext HTTP on ${hostname}. Set INBOX_TLS_CERT and INBOX_TLS_KEY, install openssl, or bind to 127.0.0.1.`,
+    )
+}
+
 function resolveTls(home: string, hostname: string) {
   const certEnv = process.env.INBOX_TLS_CERT
   const keyEnv = process.env.INBOX_TLS_KEY
@@ -21,44 +29,99 @@ function resolveTls(home: string, hostname: string) {
   if (certEnv && keyEnv) return { cert: Bun.file(certEnv), key: Bun.file(keyEnv) }
   if (LOOPBACK_HOSTS.includes(hostname)) return undefined
 
+  // Keep one persistent local CA so re-issuing leaf certs for new LAN IPs never breaks device trust.
+  const caCertPath = join(home, "ca-cert.pem")
+  const caKeyPath = join(home, "ca-key.pem")
+  if (!existsSync(caCertPath) || !existsSync(caKeyPath)) {
+    writeFileSync(caKeyPath, "", { mode: 0o600 })
+    runOpenssl(
+      [
+        "req",
+        "-x509",
+        "-newkey",
+        "ec",
+        "-pkeyopt",
+        "ec_paramgen_curve:prime256v1",
+        "-keyout",
+        caKeyPath,
+        "-out",
+        caCertPath,
+        "-days",
+        "3650",
+        "-nodes",
+        "-subj",
+        "/CN=inbox-local-ca",
+        "-addext",
+        "basicConstraints=critical,CA:TRUE",
+        "-addext",
+        "keyUsage=critical,keyCertSign,cRLSign",
+      ],
+      hostname,
+    )
+    chmodSync(caKeyPath, 0o600)
+  }
+
   const certPath = join(home, "tls-cert.pem")
   const keyPath = join(home, "tls-key.pem")
   const sansPath = join(home, "tls-sans")
-  const ips = lanAddresses().sort()
-  const sans = ["DNS:localhost", "IP:127.0.0.1", ...ips.map((ip) => `IP:${ip}`)].join(",")
+  const ips = hostname === "0.0.0.0" ? lanAddresses().sort() : [hostname]
+  const needed = ips.map((ip) => `IP:${ip}`)
   const saved = existsSync(sansPath) ? readFileSync(sansPath, "utf8").trim().split(",") : []
-  const covered =
-    hostname !== "0.0.0.0" ? saved.includes(`IP:${hostname}`) : !ips.length || ips.some((ip) => saved.includes(`IP:${ip}`))
+  const covered = needed.every((san) => saved.includes(san))
   if (!existsSync(certPath) || !existsSync(keyPath) || !covered) {
+    const sans = ["DNS:localhost", "IP:127.0.0.1", ...needed].join(",")
+    const csrPath = join(home, "tls.csr")
+    const extPath = join(home, "tls.ext")
     writeFileSync(keyPath, "", { mode: 0o600 })
-    const result = Bun.spawnSync([
-      "openssl",
-      "req",
-      "-x509",
-      "-newkey",
-      "ec",
-      "-pkeyopt",
-      "ec_paramgen_curve:prime256v1",
-      "-keyout",
-      keyPath,
-      "-out",
-      certPath,
-      "-days",
-      "365",
-      "-nodes",
-      "-subj",
-      "/CN=inbox-local",
-      "-addext",
-      `subjectAltName=${sans}`,
-    ])
-    if (result.exitCode !== 0)
-      throw new Error(
-        `Refusing to serve cleartext HTTP on ${hostname}. Set INBOX_TLS_CERT and INBOX_TLS_KEY, install openssl, or bind to 127.0.0.1.`,
-      )
+    writeFileSync(
+      extPath,
+      `subjectAltName=${sans}\nbasicConstraints=CA:FALSE\nkeyUsage=digitalSignature\nextendedKeyUsage=serverAuth\n`,
+    )
+    runOpenssl(
+      [
+        "req",
+        "-new",
+        "-newkey",
+        "ec",
+        "-pkeyopt",
+        "ec_paramgen_curve:prime256v1",
+        "-keyout",
+        keyPath,
+        "-out",
+        csrPath,
+        "-nodes",
+        "-subj",
+        "/CN=inbox-local",
+      ],
+      hostname,
+    )
+    runOpenssl(
+      [
+        "x509",
+        "-req",
+        "-in",
+        csrPath,
+        "-CA",
+        caCertPath,
+        "-CAkey",
+        caKeyPath,
+        "-CAcreateserial",
+        "-out",
+        certPath,
+        "-days",
+        "365",
+        "-extfile",
+        extPath,
+      ],
+      hostname,
+    )
     chmodSync(keyPath, 0o600)
     writeFileSync(sansPath, sans)
+    rmSync(csrPath, { force: true })
+    rmSync(extPath, { force: true })
   }
-  return { cert: Bun.file(certPath), key: Bun.file(keyPath) }
+  const cert = `${readFileSync(certPath, "utf8")}\n${readFileSync(caCertPath, "utf8")}`
+  return { cert, key: Bun.file(keyPath) }
 }
 
 const home = process.env.INBOX_HOME ?? join(homedir(), ".inbox")
