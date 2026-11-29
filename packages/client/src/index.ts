@@ -32,6 +32,10 @@ export function createClient(base = "") {
     status: () => request<Response<"GET /api/status">>("/api/status"),
     ask: (prompt: string, threadId?: string) => post<Response<"POST /api/agent/ask">>("/api/agent/ask", { prompt, threadId }),
     plugins: () => request<Response<"GET /api/plugins">>("/api/plugins"),
+    briefing: () => request<Response<"GET /api/agent/briefing">>("/api/agent/briefing"),
+    agentActivity: () => request<Response<"GET /api/agent/activity">>("/api/agent/activity"),
+    unsubscribe: (id: string) => post<Response<"POST /api/threads/:id/unsubscribe">>(`/api/threads/${encodeURIComponent(id)}/unsubscribe`, {}),
+    teachSplit: (email: string, important: boolean) => post<Response<"POST /api/rules/split">>("/api/rules/split", { email, important }),
     pairing: () => request<Response<"GET /api/pairing">>("/api/pairing"),
     runPluginCommand: (id: string) => post<Response<"POST /api/plugins/commands/:id">>(`/api/plugins/commands/${encodeURIComponent(id)}`, {}),
     subscribe(onEvent: (event: Event) => void, onOpen?: () => void, onError?: () => void) {

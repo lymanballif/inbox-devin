@@ -44,6 +44,9 @@ export function App() {
       <Show when={s.state.overlay === "pair"}>
         <Pair />
       </Show>
+      <Show when={s.state.overlay === "briefing"}>
+        <Briefing />
+      </Show>
       <Show when={pendingChord()}>
         {(chord) => <div class="chord" data-testid="chord">{chord()} …</div>}
       </Show>
@@ -498,24 +501,40 @@ function Ask() {
 }
 
 function Drafts() {
+  const [cursor, setCursor] = createSignal(0)
+  const focused = () => s.state.drafts[cursor()]
+  const keymap: Record<string, () => void> = {
+    j: () => setCursor((i) => Math.min(i + 1, s.state.drafts.length - 1)),
+    k: () => setCursor((i) => Math.max(i - 1, 0)),
+    Enter: () => focused() && void s.approveDraft(focused()!.id).then(() => setCursor((i) => Math.max(0, i - (cursor() >= s.state.drafts.length - 1 ? 1 : 0)))),
+    e: () => focused() && s.editDraft(focused()!.id),
+    d: () => focused() && void s.discardDraft(focused()!.id),
+  }
   return (
     <Modal class="palette">
       <div
         tabindex="-1"
         data-testid="drafts"
         ref={(el) => queueMicrotask(() => el.focus())}
-        onKeyDown={(e) => e.key === "Escape" && s.setOverlay(null)}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") return s.setOverlay(null)
+          keymap[e.key]?.()
+        }}
       >
         <h2>Drafts awaiting approval</h2>
+        <p class="hint">j/k move · Enter approve &amp; send · e edit · d discard</p>
         <div class="draft-list">
           <For each={s.state.drafts} fallback={<div class="empty">No pending drafts.</div>}>
-            {(draft) => (
-              <div class="draft-card" data-testid="draft-card">
+            {(draft, index) => (
+              <div class="draft-card" classList={{ focused: index() === cursor() }} data-testid="draft-card">
                 <div class="draft-meta">
                   <strong>{draft.subject || "(no subject)"}</strong>
                   <span>To: {draft.to.map((a) => a.email).join(", ")}</span>
                   <Show when={draft.cc.length > 0}>
                     <span>Cc: {draft.cc.map((a) => a.email).join(", ")}</span>
+                  </Show>
+                  <Show when={draft.reason}>
+                    {(reason) => <span class="draft-reason">agent: {reason()}</span>}
                   </Show>
                 </div>
                 <div class="draft-body">{draft.body}</div>
@@ -534,6 +553,38 @@ function Drafts() {
             )}
           </For>
         </div>
+      </div>
+    </Modal>
+  )
+}
+
+function Briefing() {
+  const open = (threadId: string) => {
+    s.setOverlay(null)
+    s.openThreadById(threadId)
+  }
+  return (
+    <Modal class="palette">
+      <div tabindex="-1" data-testid="briefing" ref={(el) => queueMicrotask(() => el.focus())} onKeyDown={(e) => e.key === "Escape" && s.setOverlay(null)}>
+        <h2>Briefing</h2>
+        <Show when={s.state.briefing} fallback={<div class="empty">Generating briefing…</div>}>
+          {(briefing) => (
+            <>
+              <p class="briefing-summary">{briefing().summary}</p>
+              <div class="draft-list">
+                <For each={briefing().items} fallback={<div class="empty">Inbox zero — nothing needs you.</div>}>
+                  {(item) => (
+                    <button class="briefing-item" data-testid="briefing-item" onClick={() => open(item.threadId)}>
+                      <span class="briefing-reason">{item.reason}</span>
+                      <strong>{item.subject || "(no subject)"}</strong>
+                      <span>{item.participants[0]?.name || item.participants[0]?.email}</span>
+                    </button>
+                  )}
+                </For>
+              </div>
+            </>
+          )}
+        </Show>
       </div>
     </Modal>
   )

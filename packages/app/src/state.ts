@@ -6,7 +6,7 @@ import { applyAction, threadInView, views } from "@inbox/schema"
 
 export const client = createClient()
 
-export type Overlay = "palette" | "help" | "snooze" | "label" | "ask" | "drafts" | "pair" | null
+export type Overlay = "palette" | "help" | "snooze" | "label" | "ask" | "drafts" | "pair" | "briefing" | null
 export type ComposeState = { threadId: string | null; to: string; cc: string; subject: string; body: string; draftId?: string }
 
 export const splits: View[] = ["important", "other"]
@@ -39,6 +39,7 @@ const [state, setState] = createStore({
   connected: false,
   pluginCommands: [] as { id: string; title: string }[],
   pairing: null as { url: string; svg: string } | null,
+  briefing: null as BriefingState | null,
 })
 
 export { state }
@@ -144,6 +145,15 @@ export function open(index = state.cursor) {
   if (!thread) return
   batch(() => setState({ cursor: index, openId: thread.id }))
   void ensureDetail(thread.id)
+  markReadOnOpen()
+}
+
+// Open a thread by id even when it is not in the current visible list (briefing, deep links).
+export function openThreadById(id: string) {
+  if (state.search) endSearch()
+  const index = visible().findIndex((t) => t.id === id)
+  batch(() => setState({ openId: id, ...(index >= 0 ? { cursor: index } : {}) }))
+  void ensureDetail(id)
   markReadOnOpen()
 }
 
@@ -291,6 +301,14 @@ export function endSearch() {
   batch(() => setState({ search: null, cursor: 0, openId: null, selected: [] }))
 }
 
+export type BriefingState = { generatedAt: number; summary: string; items: { threadId: string; reason: string; subject: string; participants: { name: string; email: string }[] }[] }
+
+export async function openBriefing() {
+  setOverlay("briefing")
+  setState("briefing", null)
+  setState("briefing", await client.briefing().catch(() => null))
+}
+
 export function setOverlay(overlay: Overlay) {
   setState({ overlay, answer: overlay === "ask" ? null : state.answer })
   if (overlay === "pair") void client.pairing().then((p) => setState("pairing", p), () => setState("pairing", null))
@@ -348,6 +366,26 @@ export async function sendCompose() {
       showToast(`Send failed: ${error.message}`)
     },
   )
+}
+
+export async function unsubscribeCurrent() {
+  const id = targets()[0]
+  if (!id) return
+  const result = await client.unsubscribe(id)
+  if (result.kind === "oneclick") showToast(result.done ? "Unsubscribed" : "Unsubscribe failed — try the link")
+  else if (result.kind === "mailto") showToast("Unsubscribe draft queued — approve it in drafts (g d)")
+  else if (result.kind === "link" && result.url) { window.open(result.url, "_blank", "noopener"); showToast("Opened unsubscribe page") }
+  else showToast("No unsubscribe link found")
+}
+
+export async function teachSplitCurrent(important: boolean) {
+  const id = targets()[0]
+  const thread = (id ? findThread(id) : null) as Thread | null
+  const email = thread?.participants.find((p: { email: string }) => p.email !== state.account?.email)?.email ?? thread?.participants[0]?.email
+  if (!email) return
+  const result = await client.teachSplit(email, important)
+  showToast(`${email} → ${important ? "Important" : "Other"} (${result.reclassified} moved)`)
+  void resync()
 }
 
 export function editDraft(id: string) {
