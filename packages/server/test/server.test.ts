@@ -1,0 +1,54 @@
+import { afterAll, beforeAll, expect, test } from "bun:test"
+import { FakeProvider, Inbox, Store } from "@inbox/core"
+import { createHandler } from "@inbox/server"
+
+const inbox = new Inbox(new Store(), new FakeProvider({ extra: 10 }))
+let server: ReturnType<typeof Bun.serve>
+let base = ""
+
+beforeAll(async () => {
+  await inbox.initialSync()
+  server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: createHandler(inbox, { token: "secret" }) })
+  base = `http://127.0.0.1:${server.port}`
+})
+
+afterAll(() => server.stop(true))
+
+test("lists threads and counts", async () => {
+  const body = await (await fetch(`${base}/api/threads?view=important`)).json()
+  expect(body.threads.length).toBeGreaterThan(0)
+  expect(body.counts.important).toBe(body.threads.length)
+})
+
+test("rejects non-loopback hosts without a token", async () => {
+  const response = await fetch(`${base}/api/threads`, { headers: { host: "192.168.1.5:4317" } })
+  expect(response.status).toBe(401)
+  const ok = await fetch(`${base}/api/threads`, { headers: { host: "192.168.1.5:4317", authorization: "Bearer secret" } })
+  expect(ok.status).toBe(200)
+})
+
+test("actions stream over SSE", async () => {
+  const controller = new AbortController()
+  const response = await fetch(`${base}/api/events`, { signal: controller.signal })
+  const reader = response.body!.getReader()
+  await reader.read()
+  const id = inbox.list("important").threads[0]!.id
+  await fetch(`${base}/api/actions`, { method: "POST", body: JSON.stringify({ type: "star", threadIds: [id] }) })
+  const chunk = new TextDecoder().decode((await reader.read()).value)
+  expect(chunk).toContain('"thread.updated"')
+  controller.abort()
+})
+
+test("invalid actions are rejected", async () => {
+  const response = await fetch(`${base}/api/actions`, { method: "POST", body: JSON.stringify({ type: "nope", threadIds: [] }) })
+  expect(response.status).toBe(400)
+})
+
+test("MCP lists and calls tools", async () => {
+  const rpc = (method: string, params?: object) =>
+    fetch(`${base}/mcp`, { method: "POST", body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) }).then((r) => r.json())
+  const list = await rpc("tools/list")
+  expect(list.result.tools.map((t: { name: string }) => t.name)).toContain("search_mail")
+  const call = await rpc("tools/call", { name: "search_mail", arguments: { query: "ramen" } })
+  expect(JSON.parse(call.result.content[0].text)[0].subject).toBe("Lunch?")
+})

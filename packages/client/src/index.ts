@@ -1,0 +1,39 @@
+import type { Api } from "@inbox/protocol"
+import { EVENT_PATH } from "@inbox/protocol"
+import type { Action, Draft, Event, View } from "@inbox/schema"
+
+type Response<K extends keyof Api> = Api[K]["response"]
+
+export function createClient(base = "") {
+  const request = async <T>(path: string, init?: RequestInit) => {
+    const response = await fetch(base + path, {
+      ...init,
+      headers: init?.body ? { "content-type": "application/json" } : undefined,
+      credentials: "include",
+    })
+    const body = await response.json()
+    if (!response.ok) throw new Error(body.error ?? `HTTP ${response.status}`)
+    return body as T
+  }
+  const post = <T>(path: string, body: unknown) => request<T>(path, { method: "POST", body: JSON.stringify(body) })
+
+  return {
+    threads: (view: View, limit?: number) =>
+      request<Response<"GET /api/threads">>(`/api/threads?view=${view}${limit ? `&limit=${limit}` : ""}`),
+    thread: (id: string) => request<Response<"GET /api/threads/:id">>(`/api/threads/${encodeURIComponent(id)}`),
+    act: (action: Action) => post<Response<"POST /api/actions">>("/api/actions", action),
+    undo: (undoId: string) => post<Response<"POST /api/undo">>("/api/undo", { undoId }),
+    send: (draft: Draft) => post<Response<"POST /api/send">>("/api/send", draft),
+    search: (q: string) => request<Response<"GET /api/search">>(`/api/search?q=${encodeURIComponent(q)}`),
+    status: () => request<Response<"GET /api/status">>("/api/status"),
+    ask: (prompt: string, threadId?: string) => post<Response<"POST /api/agent/ask">>("/api/agent/ask", { prompt, threadId }),
+    subscribe(onEvent: (event: Event) => void, onOpen?: () => void) {
+      const source = new EventSource(base + EVENT_PATH, { withCredentials: true })
+      source.onmessage = (message) => onEvent(JSON.parse(message.data))
+      if (onOpen) source.onopen = onOpen
+      return () => source.close()
+    },
+  }
+}
+
+export type Client = ReturnType<typeof createClient>

@@ -1,0 +1,296 @@
+import { Database } from "bun:sqlite"
+import type { Action, Message, Thread, View } from "@inbox/schema"
+import { threadInView, views } from "@inbox/schema"
+
+type ThreadRow = {
+  id: string
+  subject: string
+  snippet: string
+  participants: string
+  message_count: number
+  last_date: number
+  unread: number
+  starred: number
+  important: number
+  done: number
+  trashed: number
+  sent: number
+  snoozed_until: number | null
+  labels: string
+  has_attachment: number
+}
+
+type MessageRow = {
+  id: string
+  thread_id: string
+  from_json: string
+  to_json: string
+  cc_json: string
+  subject: string
+  snippet: string
+  body: string
+  date: number
+  unread: number
+}
+
+export type OutboxItem = { id: number; kind: "action" | "send"; payload: string; attempts: number }
+
+export class Store {
+  readonly db: Database
+
+  constructor(path = ":memory:") {
+    this.db = new Database(path, { create: true })
+    this.db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;")
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS thread (
+        id TEXT PRIMARY KEY,
+        subject TEXT NOT NULL,
+        snippet TEXT NOT NULL,
+        participants TEXT NOT NULL,
+        message_count INTEGER NOT NULL,
+        last_date INTEGER NOT NULL,
+        unread INTEGER NOT NULL,
+        starred INTEGER NOT NULL,
+        important INTEGER NOT NULL,
+        done INTEGER NOT NULL,
+        trashed INTEGER NOT NULL,
+        sent INTEGER NOT NULL,
+        snoozed_until INTEGER,
+        labels TEXT NOT NULL,
+        has_attachment INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS thread_last_date ON thread(last_date DESC);
+      CREATE TABLE IF NOT EXISTS message (
+        id TEXT PRIMARY KEY,
+        thread_id TEXT NOT NULL REFERENCES thread(id) ON DELETE CASCADE,
+        from_json TEXT NOT NULL,
+        to_json TEXT NOT NULL,
+        cc_json TEXT NOT NULL,
+        subject TEXT NOT NULL,
+        snippet TEXT NOT NULL,
+        body TEXT NOT NULL,
+        date INTEGER NOT NULL,
+        unread INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS message_thread ON message(thread_id, date);
+      CREATE VIRTUAL TABLE IF NOT EXISTS message_fts USING fts5(
+        message_id UNINDEXED, thread_id UNINDEXED, subject, sender, body, tokenize = 'porter unicode61'
+      );
+      CREATE TABLE IF NOT EXISTS outbox (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        kind TEXT NOT NULL,
+        payload TEXT NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    `)
+  }
+
+  threadCount() {
+    return this.db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM thread").get()!.n
+  }
+
+  listThreads(view: View, limit = 500, now = Date.now()) {
+    const where = viewSql(view)
+    return this.db
+      .query<ThreadRow, { $now: number; $limit: number }>(
+        `SELECT * FROM thread WHERE ${where} ORDER BY last_date DESC LIMIT $limit`,
+      )
+      .all({ $now: now, $limit: limit })
+      .map(toThread)
+  }
+
+  counts(now = Date.now()) {
+    return Object.fromEntries(
+      views.map((view) => [
+        view,
+        this.db
+          .query<{ n: number }, { $now: number }>(`SELECT COUNT(*) AS n FROM thread WHERE ${viewSql(view)}`)
+          .get({ $now: now })!.n,
+      ]),
+    ) as Record<View, number>
+  }
+
+  getThread(id: string) {
+    const row = this.db.query<ThreadRow, [string]>("SELECT * FROM thread WHERE id = ?").get(id)
+    return row ? toThread(row) : null
+  }
+
+  getThreads(ids: string[]) {
+    return ids.flatMap((id) => this.getThread(id) ?? [])
+  }
+
+  messages(threadId: string) {
+    return this.db
+      .query<MessageRow, [string]>("SELECT * FROM message WHERE thread_id = ? ORDER BY date ASC")
+      .all(threadId)
+      .map(toMessage)
+  }
+
+  putThread(thread: Thread) {
+    this.db
+      .query(
+        `INSERT INTO thread VALUES ($id,$subject,$snippet,$participants,$message_count,$last_date,$unread,$starred,$important,$done,$trashed,$sent,$snoozed_until,$labels,$has_attachment)
+         ON CONFLICT(id) DO UPDATE SET subject=excluded.subject, snippet=excluded.snippet, participants=excluded.participants,
+           message_count=excluded.message_count, last_date=excluded.last_date, unread=excluded.unread, starred=excluded.starred,
+           important=excluded.important, done=excluded.done, trashed=excluded.trashed, sent=excluded.sent,
+           snoozed_until=excluded.snoozed_until, labels=excluded.labels, has_attachment=excluded.has_attachment`,
+      )
+      .run({
+        $id: thread.id,
+        $subject: thread.subject,
+        $snippet: thread.snippet,
+        $participants: JSON.stringify(thread.participants),
+        $message_count: thread.messageCount,
+        $last_date: thread.lastDate,
+        $unread: +thread.unread,
+        $starred: +thread.starred,
+        $important: +thread.important,
+        $done: +thread.done,
+        $trashed: +thread.trashed,
+        $sent: +thread.sent,
+        $snoozed_until: thread.snoozedUntil,
+        $labels: JSON.stringify(thread.labels),
+        $has_attachment: +thread.hasAttachment,
+      })
+  }
+
+  putMessage(message: Message) {
+    const exists = this.db.query("SELECT 1 FROM message WHERE id = ?").get(message.id)
+    this.db
+      .query(
+        `INSERT OR REPLACE INTO message VALUES ($id,$thread_id,$from_json,$to_json,$cc_json,$subject,$snippet,$body,$date,$unread)`,
+      )
+      .run({
+        $id: message.id,
+        $thread_id: message.threadId,
+        $from_json: JSON.stringify(message.from),
+        $to_json: JSON.stringify(message.to),
+        $cc_json: JSON.stringify(message.cc),
+        $subject: message.subject,
+        $snippet: message.snippet,
+        $body: message.body,
+        $date: message.date,
+        $unread: +message.unread,
+      })
+    if (exists) this.db.query("DELETE FROM message_fts WHERE message_id = ?").run(message.id)
+    this.db
+      .query("INSERT INTO message_fts (message_id, thread_id, subject, sender, body) VALUES (?, ?, ?, ?, ?)")
+      .run(message.id, message.threadId, message.subject, `${message.from.name} ${message.from.email}`, message.body)
+  }
+
+  markMessagesRead(threadId: string, unread: boolean) {
+    this.db.query("UPDATE message SET unread = ? WHERE thread_id = ?").run(+unread, threadId)
+  }
+
+  search(query: string, limit = 100) {
+    const match = toFtsQuery(query)
+    if (!match) return []
+    const ids = this.db
+      .query<{ thread_id: string }, { $match: string; $limit: number }>(
+        `SELECT thread_id, MIN(rank) AS r FROM message_fts WHERE message_fts MATCH $match GROUP BY thread_id ORDER BY r LIMIT $limit`,
+      )
+      .all({ $match: match, $limit: limit })
+      .map((row) => row.thread_id)
+    return this.getThreads(ids)
+  }
+
+  enqueue(kind: OutboxItem["kind"], payload: Action | object) {
+    this.db.query("INSERT INTO outbox (kind, payload, created_at) VALUES (?, ?, ?)").run(kind, JSON.stringify(payload), Date.now())
+  }
+
+  pending(limit = 20) {
+    return this.db.query<OutboxItem, [number]>("SELECT id, kind, payload, attempts FROM outbox ORDER BY id LIMIT ?").all(limit)
+  }
+
+  pendingCount() {
+    return this.db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM outbox").get()!.n
+  }
+
+  completeOutbox(id: number) {
+    this.db.query("DELETE FROM outbox WHERE id = ?").run(id)
+  }
+
+  failOutbox(id: number) {
+    this.db.query("UPDATE outbox SET attempts = attempts + 1 WHERE id = ?").run(id)
+  }
+
+  meta(key: string) {
+    return this.db.query<{ value: string }, [string]>("SELECT value FROM meta WHERE key = ?").get(key)?.value ?? null
+  }
+
+  setMeta(key: string, value: string) {
+    this.db.query("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)").run(key, value)
+  }
+
+  transaction<T>(fn: () => T) {
+    return this.db.transaction(fn)()
+  }
+}
+
+function viewSql(view: View) {
+  const snoozed = "(snoozed_until IS NOT NULL AND snoozed_until > $now)"
+  switch (view) {
+    case "trash":
+      return "trashed = 1"
+    case "starred":
+      return "trashed = 0 AND starred = 1"
+    case "sent":
+      return "trashed = 0 AND sent = 1"
+    case "snoozed":
+      return `trashed = 0 AND ${snoozed}`
+    case "done":
+      return "trashed = 0 AND done = 1"
+    case "important":
+      return `trashed = 0 AND done = 0 AND NOT ${snoozed} AND important = 1`
+    case "other":
+      return `trashed = 0 AND done = 0 AND NOT ${snoozed} AND important = 0`
+  }
+}
+
+function toFtsQuery(query: string) {
+  return query
+    .split(/\s+/)
+    .map((term) => term.replace(/["*^():]/g, ""))
+    .filter(Boolean)
+    .map((term) => `"${term}"*`)
+    .join(" ")
+}
+
+function toThread(row: ThreadRow): Thread {
+  return {
+    id: row.id,
+    subject: row.subject,
+    snippet: row.snippet,
+    participants: JSON.parse(row.participants),
+    messageCount: row.message_count,
+    lastDate: row.last_date,
+    unread: !!row.unread,
+    starred: !!row.starred,
+    important: !!row.important,
+    done: !!row.done,
+    trashed: !!row.trashed,
+    sent: !!row.sent,
+    snoozedUntil: row.snoozed_until,
+    labels: JSON.parse(row.labels),
+    hasAttachment: !!row.has_attachment,
+  }
+}
+
+function toMessage(row: MessageRow): Message {
+  return {
+    id: row.id,
+    threadId: row.thread_id,
+    from: JSON.parse(row.from_json),
+    to: JSON.parse(row.to_json),
+    cc: JSON.parse(row.cc_json),
+    subject: row.subject,
+    snippet: row.snippet,
+    body: row.body,
+    date: row.date,
+    unread: !!row.unread,
+  }
+}
+
+export { threadInView }

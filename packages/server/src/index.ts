@@ -1,0 +1,104 @@
+import { existsSync } from "node:fs"
+import { join } from "node:path"
+import type { Inbox } from "@inbox/core"
+import { EVENT_PATH, MCP_PATH } from "@inbox/protocol"
+import { parseAction, parseDraft, views, type View } from "@inbox/schema"
+import { ask, HttpError, mcp } from "./agent.ts"
+
+export type ServerOptions = { token: string; staticDir?: string }
+
+export function createHandler(inbox: Inbox, options: ServerOptions) {
+  return async (request: Request) => {
+    const url = new URL(request.url)
+    if (url.pathname === "/pair") return pair(url, options.token)
+    if (url.pathname.startsWith("/api/") || url.pathname === MCP_PATH) {
+      if (!authorized(request, url, options.token)) return json({ error: "unauthorized" }, 401)
+      return route(inbox, request, url).catch((error: Error) =>
+        json({ error: error.message }, error instanceof HttpError ? error.status : 400),
+      )
+    }
+    return serveStatic(url, options.staticDir)
+  }
+}
+
+async function route(inbox: Inbox, request: Request, url: URL) {
+  const method = request.method
+  const path = url.pathname
+  if (method === "GET" && path === EVENT_PATH) return events(inbox, request)
+  if (method === "GET" && path === "/api/threads") {
+    const view = (url.searchParams.get("view") ?? "important") as View
+    if (!views.includes(view)) throw new HttpError(400, "invalid view")
+    return json(inbox.list(view, Number(url.searchParams.get("limit") ?? 500)))
+  }
+  if (method === "GET" && path.startsWith("/api/threads/")) {
+    const thread = inbox.thread(decodeURIComponent(path.slice("/api/threads/".length)))
+    return thread ? json(thread) : json({ error: "not found" }, 404)
+  }
+  if (method === "POST" && path === "/api/actions") return json(inbox.act(parseAction(await request.json())))
+  if (method === "POST" && path === "/api/undo") {
+    const body = (await request.json()) as { undoId?: string }
+    return json(inbox.revert(String(body.undoId)))
+  }
+  if (method === "POST" && path === "/api/send") return json(inbox.send(parseDraft(await request.json())))
+  if (method === "GET" && path === "/api/search")
+    return json({ threads: inbox.search(url.searchParams.get("q") ?? "", Number(url.searchParams.get("limit") ?? 100)) })
+  if (method === "GET" && path === "/api/status") return json({ account: inbox.account(), sync: inbox.syncStatus() })
+  if (method === "POST" && path === "/api/agent/ask") {
+    const body = (await request.json()) as { prompt?: string; threadId?: string }
+    return json({ answer: await ask(inbox, String(body.prompt ?? ""), body.threadId) })
+  }
+  if (method === "POST" && path === MCP_PATH) {
+    const result = mcp(inbox, await request.json())
+    return result ? json(result) : new Response(null, { status: 202 })
+  }
+  return json({ error: "not found" }, 404)
+}
+
+function events(inbox: Inbox, request: Request) {
+  const encoder = new TextEncoder()
+  const stream = new ReadableStream({
+    start(controller) {
+      const send = (data: string) => controller.enqueue(encoder.encode(data))
+      send(`retry: 1000\ndata: ${JSON.stringify({ type: "sync.status", status: inbox.syncStatus() })}\n\n`)
+      const unsubscribe = inbox.bus.subscribe((event) => send(`data: ${JSON.stringify(event)}\n\n`))
+      const heartbeat = setInterval(() => send(": ping\n\n"), 15_000)
+      request.signal.addEventListener("abort", () => {
+        unsubscribe()
+        clearInterval(heartbeat)
+        controller.close()
+      })
+    },
+  })
+  return new Response(stream, {
+    headers: { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" },
+  })
+}
+
+// Loopback requests addressed to localhost are trusted (the Host check blocks DNS rebinding);
+// anything else (phone on the LAN) needs the pairing token as a bearer header or cookie.
+function authorized(request: Request, url: URL, token: string) {
+  const host = url.hostname
+  if ((host === "127.0.0.1" || host === "localhost" || host === "[::1]") && !request.headers.get("x-forwarded-for")) return true
+  if (request.headers.get("authorization") === `Bearer ${token}`) return true
+  return (request.headers.get("cookie") ?? "").split(/;\s*/).includes(`inbox_token=${token}`)
+}
+
+function pair(url: URL, token: string) {
+  if (url.searchParams.get("token") !== token) return new Response("invalid pairing token", { status: 401 })
+  return new Response(null, {
+    status: 302,
+    headers: { location: "/", "set-cookie": `inbox_token=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000` },
+  })
+}
+
+async function serveStatic(url: URL, dir?: string) {
+  if (!dir || !existsSync(dir)) return new Response("UI not built. Run `bun run build`, or use the Vite dev server.", { status: 404 })
+  const path = join(dir, url.pathname.replace(/\.\.+/g, ""))
+  const file = Bun.file(path)
+  if (url.pathname !== "/" && (await file.exists())) return new Response(file)
+  return new Response(Bun.file(join(dir, "index.html")))
+}
+
+function json(body: unknown, status = 200) {
+  return Response.json(body, { status })
+}

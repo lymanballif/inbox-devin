@@ -1,0 +1,213 @@
+import type { Action, Draft, Message, SyncStatus, Thread, ThreadDetail, View } from "@inbox/schema"
+import { applyAction } from "@inbox/schema"
+import { Bus } from "./bus.ts"
+import type { Provider } from "./provider.ts"
+import { Store } from "./store.ts"
+
+const UNDO_LIMIT = 100
+
+export class Inbox {
+  readonly bus = new Bus()
+  private undo = new Map<string, Thread[]>()
+  private status: SyncStatus = { state: "idle", pending: 0 }
+  private timers: ReturnType<typeof setInterval>[] = []
+  private flushing: Promise<void> | null = null
+
+  constructor(
+    readonly store: Store,
+    readonly provider: Provider,
+  ) {}
+
+  async start(options: { pollMs?: number; flushMs?: number } = {}) {
+    if (!this.store.meta("synced")) await this.initialSync()
+    this.timers.push(setInterval(() => void this.flush(), options.flushMs ?? 1000))
+    this.timers.push(setInterval(() => void this.poll(), options.pollMs ?? 15_000))
+  }
+
+  stop() {
+    this.timers.forEach(clearInterval)
+    this.timers = []
+  }
+
+  async initialSync() {
+    this.setStatus({ state: "syncing" })
+    for await (const batch of this.provider.initialSync()) this.ingest(batch.threads, batch.messages)
+    this.store.setMeta("synced", String(Date.now()))
+    this.setStatus({ state: "idle" })
+  }
+
+  async poll() {
+    const batch = await this.provider.poll().catch((error: Error) => {
+      this.setStatus({ state: "offline", message: error.message })
+      return null
+    })
+    if (batch) this.ingest(batch.threads, batch.messages)
+  }
+
+  account() {
+    return this.provider.account
+  }
+
+  syncStatus() {
+    return { ...this.status, pending: this.store.pendingCount() }
+  }
+
+  list(view: View, limit?: number) {
+    return { threads: this.store.listThreads(view, limit), counts: this.store.counts() }
+  }
+
+  thread(id: string): ThreadDetail | null {
+    const thread = this.store.getThread(id)
+    return thread ? { ...thread, messages: this.store.messages(id) } : null
+  }
+
+  search(query: string, limit?: number) {
+    return this.store.search(query, limit)
+  }
+
+  act(action: Action) {
+    const before = this.store.getThreads(action.threadIds)
+    const after = before.map((thread) => applyAction(thread, action))
+    this.store.transaction(() => {
+      after.forEach((thread) => this.store.putThread(thread))
+      if (action.type === "read" || action.type === "unread")
+        after.forEach((thread) => this.store.markMessagesRead(thread.id, action.type === "unread"))
+      this.store.enqueue("action", action)
+    })
+    after.forEach((thread) => this.bus.publish({ type: "thread.updated", thread }))
+    const undoId = crypto.randomUUID()
+    this.undo.set(undoId, before)
+    if (this.undo.size > UNDO_LIMIT) this.undo.delete(this.undo.keys().next().value!)
+    this.publishStatus()
+    void this.flush()
+    return { undoId, threads: after }
+  }
+
+  revert(undoId: string) {
+    const before = this.undo.get(undoId)
+    if (!before) throw new Error("nothing to undo")
+    this.undo.delete(undoId)
+    const current = this.store.getThreads(before.map((t) => t.id))
+    const inverse = before.flatMap((prev) => {
+      const now = current.find((t) => t.id === prev.id)
+      return now ? inverseActions(now, prev) : []
+    })
+    this.store.transaction(() => {
+      before.forEach((thread) => this.store.putThread(thread))
+      inverse.forEach((action) => this.store.enqueue("action", action))
+    })
+    before.forEach((thread) => this.bus.publish({ type: "thread.updated", thread }))
+    this.publishStatus()
+    void this.flush()
+    return { threads: before }
+  }
+
+  send(draft: Draft) {
+    const now = Date.now()
+    const existing = draft.threadId ? this.store.getThread(draft.threadId) : null
+    const threadId = existing?.id ?? `local-${crypto.randomUUID()}`
+    const message: Message = {
+      id: `local-${crypto.randomUUID()}`,
+      threadId,
+      from: this.provider.account,
+      to: draft.to,
+      cc: draft.cc,
+      subject: draft.subject,
+      snippet: draft.body.slice(0, 140),
+      body: draft.body,
+      date: now,
+      unread: false,
+    }
+    const thread: Thread = existing
+      ? { ...existing, messageCount: existing.messageCount + 1, lastDate: now, snippet: message.snippet, sent: true }
+      : {
+          id: threadId,
+          subject: draft.subject,
+          snippet: message.snippet,
+          participants: [this.provider.account, ...draft.to],
+          messageCount: 1,
+          lastDate: now,
+          unread: false,
+          starred: false,
+          important: true,
+          done: true,
+          trashed: false,
+          sent: true,
+          snoozedUntil: null,
+          labels: [],
+          hasAttachment: false,
+        }
+    this.store.transaction(() => {
+      this.store.putThread(thread)
+      this.store.putMessage(message)
+      this.store.enqueue("send", { ...draft, threadId: existing?.id ?? null })
+    })
+    this.bus.publish({ type: "thread.updated", thread })
+    this.publishStatus()
+    void this.flush()
+    return { thread }
+  }
+
+  flush() {
+    this.flushing ??= this.drain().finally(() => {
+      this.flushing = null
+    })
+    return this.flushing
+  }
+
+  private async drain(): Promise<void> {
+    const items = this.store.pending()
+    if (!items.length) return
+    for (const item of items) {
+      const ok = await (item.kind === "send"
+        ? this.provider.send(JSON.parse(item.payload))
+        : this.provider.apply(JSON.parse(item.payload))
+      ).then(
+        () => true,
+        (error: Error) => {
+          this.setStatus({ state: "offline", message: error.message })
+          return false
+        },
+      )
+      if (!ok) {
+        this.store.failOutbox(item.id)
+        return
+      }
+      this.store.completeOutbox(item.id)
+    }
+    this.setStatus({ state: "idle" })
+    return this.drain()
+  }
+
+  private ingest(threads: Thread[], messages: Message[]) {
+    this.store.transaction(() => {
+      threads.forEach((thread) => this.store.putThread(thread))
+      messages.forEach((message) => this.store.putMessage(message))
+    })
+    threads.forEach((thread) => this.bus.publish({ type: "thread.updated", thread }))
+  }
+
+  private setStatus(status: Partial<SyncStatus>) {
+    this.status = { ...this.status, message: undefined, ...status }
+    this.publishStatus()
+  }
+
+  private publishStatus() {
+    this.bus.publish({ type: "sync.status", status: this.syncStatus() })
+  }
+}
+
+function inverseActions(now: Thread, prev: Thread): Action[] {
+  const ids = [now.id]
+  const flip = (changed: boolean, on: boolean, yes: Action["type"], no: Action["type"]): Action[] =>
+    changed ? [{ type: on ? yes : no, threadIds: ids }] : []
+  return [
+    ...flip(now.done !== prev.done, prev.done, "done", "undone"),
+    ...flip(now.trashed !== prev.trashed, prev.trashed, "trash", "untrash"),
+    ...flip(now.starred !== prev.starred, prev.starred, "star", "unstar"),
+    ...flip(now.unread !== prev.unread, prev.unread, "unread", "read"),
+    ...prev.labels.filter((l) => !now.labels.includes(l)).map((label): Action => ({ type: "label", threadIds: ids, label })),
+    ...now.labels.filter((l) => !prev.labels.includes(l)).map((label): Action => ({ type: "unlabel", threadIds: ids, label })),
+    ...(now.snoozedUntil !== prev.snoozedUntil ? [{ type: "snooze", threadIds: ids, until: prev.snoozedUntil ?? 0 } as Action] : []),
+  ]
+}

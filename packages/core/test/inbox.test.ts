@@ -1,0 +1,83 @@
+import { expect, test } from "bun:test"
+import { FakeProvider, Inbox, Store } from "@inbox/core"
+
+async function setup(extra = 20) {
+  const provider = new FakeProvider({ now: Date.UTC(2026, 10, 29, 12), extra })
+  const inbox = new Inbox(new Store(), provider)
+  await inbox.initialSync()
+  return { inbox, provider }
+}
+
+test("initial sync splits important and other", async () => {
+  const { inbox } = await setup()
+  const important = inbox.list("important")
+  expect(important.threads.length).toBeGreaterThan(5)
+  expect(important.threads.every((t) => t.important && !t.done)).toBe(true)
+  expect(important.threads[0]!.subject).toBe("Sunday afternoon")
+  expect(important.counts.other).toBeGreaterThan(0)
+})
+
+test("done applies locally, emits, queues outbox, and replays to provider", async () => {
+  const { inbox, provider } = await setup()
+  const events: string[] = []
+  inbox.bus.subscribe((event) => events.push(event.type))
+  const id = inbox.list("important").threads[0]!.id
+  const result = inbox.act({ type: "done", threadIds: [id] })
+  expect(inbox.list("important").threads.some((t) => t.id === id)).toBe(false)
+  expect(inbox.list("done").threads.some((t) => t.id === id)).toBe(true)
+  expect(events).toContain("thread.updated")
+  await inbox.flush()
+  expect(provider.applied).toEqual([{ type: "done", threadIds: [id] }])
+  expect(inbox.syncStatus().pending).toBe(0)
+
+  inbox.revert(result.undoId)
+  expect(inbox.list("important").threads.some((t) => t.id === id)).toBe(true)
+  await inbox.flush()
+  expect(provider.applied.at(-1)).toEqual({ type: "undone", threadIds: [id] })
+})
+
+test("offline provider keeps actions queued", async () => {
+  const { inbox, provider } = await setup()
+  provider.apply = () => Promise.reject(new Error("offline"))
+  const id = inbox.list("important").threads[0]!.id
+  inbox.act({ type: "star", threadIds: [id] })
+  await inbox.flush()
+  expect(inbox.syncStatus()).toMatchObject({ state: "offline", pending: 1 })
+  expect(inbox.thread(id)!.starred).toBe(true)
+})
+
+test("search uses FTS with prefix matching", async () => {
+  const { inbox } = await setup()
+  expect(inbox.search("ramen").map((t) => t.subject)).toEqual(["Lunch?"])
+  expect(inbox.search("menu boa").map((t) => t.subject)).toContain("Wren & Fox menu boards")
+  expect(inbox.search('"; DROP')).toEqual([])
+})
+
+test("snooze hides a thread until the time passes", async () => {
+  const { inbox } = await setup()
+  const id = inbox.list("important").threads[0]!.id
+  inbox.act({ type: "snooze", threadIds: [id], until: Date.now() + 60_000 })
+  expect(inbox.list("important").threads.some((t) => t.id === id)).toBe(false)
+  expect(inbox.list("snoozed").threads.some((t) => t.id === id)).toBe(true)
+})
+
+test("send appends to an existing thread and queues delivery", async () => {
+  const { inbox, provider } = await setup()
+  const id = inbox.list("important").threads[0]!.id
+  inbox.send({ threadId: id, to: [{ name: "", email: "sasha@cloudbox.example" }], cc: [], subject: "Re: Sunday afternoon", body: "Yes please!" })
+  expect(inbox.thread(id)!.messages.at(-1)!.body).toBe("Yes please!")
+  await inbox.flush()
+  expect(provider.sent).toHaveLength(1)
+})
+
+test("list and search stay fast on a large mailbox", async () => {
+  const { inbox } = await setup(20_000)
+  const listStart = performance.now()
+  inbox.list("other", 500)
+  const listMs = performance.now() - listStart
+  const searchStart = performance.now()
+  inbox.search("invoice")
+  const searchMs = performance.now() - searchStart
+  expect(listMs).toBeLessThan(50)
+  expect(searchMs).toBeLessThan(50)
+}, 60_000)
