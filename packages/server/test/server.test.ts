@@ -129,3 +129,76 @@ test("MCP draft_mail cannot self-approve and requires user authorization", async
   })
   expect(sameOriginSend.status).toBe(200)
 })
+
+const mcpRpc = (method: string, params?: object) =>
+  fetch(`${base}/mcp`, {
+    method: "POST",
+    headers: { authorization: "Bearer mcp-secret", "content-type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: Math.floor(Math.random() * 1e6), method, params }),
+  }).then((r) => r.json())
+
+test("MCP tool errors use isError and unknown tools use JSON-RPC error", async () => {
+  const badCall = await mcpRpc("tools/call", { name: "apply_action", arguments: { type: "bogus", threadIds: ["t1"] } })
+  expect(badCall.result.isError).toBe(true)
+  expect(badCall.error).toBeUndefined()
+
+  const unknown = await mcpRpc("tools/call", { name: "send_mail", arguments: {} })
+  expect(unknown.error).toMatchObject({ code: -32602 })
+  expect(unknown.result).toBeUndefined()
+
+  const unknownMethod = await mcpRpc("bogus/method", {})
+  expect(unknownMethod.error).toMatchObject({ code: -32601 })
+})
+
+test("MCP draft_mail schema includes cc", async () => {
+  const list = await mcpRpc("tools/list", {})
+  const draftTool = list.result.tools.find((t: { name: string }) => t.name === "draft_mail")
+  expect(draftTool.inputSchema.properties.cc).toBeDefined()
+})
+
+test("ask agent uses tools and drafts wait for approval", async () => {
+  // Mock OpenRouter: first response calls search_mail, second drafts a reply, third answers.
+  const requests: { messages: unknown[]; tools: unknown }[] = []
+  let round = 0
+  const mock = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch: async (request) => {
+      requests.push(await request.json())
+      round++
+      const toolCall = (name: string, args: object, id: string) => ({
+        choices: [{ message: { role: "assistant", content: null, tool_calls: [{ id, type: "function", function: { name, arguments: JSON.stringify(args) } }] } }],
+      })
+      if (round === 1) return Response.json(toolCall("search_mail", { query: "ramen" }, "c1"))
+      if (round === 2) return Response.json(toolCall("draft_mail", { to: ["marcus@larkspur.example"], subject: "Re: Lunch?", body: "Ramen at 12:30 works" }, "c2"))
+      return Response.json({ choices: [{ message: { role: "assistant", content: "I drafted a reply to Marcus about lunch — it's waiting for your approval." } }] })
+    },
+  })
+  const originalBase = process.env.OPENROUTER_BASE_URL
+  const originalKey = process.env.OPENROUTER_API_KEY
+  process.env.OPENROUTER_BASE_URL = `http://127.0.0.1:${mock.port}/api/v1`
+  process.env.OPENROUTER_API_KEY = "test-key"
+  try {
+    const answer = await fetch(`${base}/api/agent/ask`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ prompt: "Draft a reply to Marcus about lunch" }),
+    }).then((r) => r.json())
+    expect(answer.answer).toMatch(/waiting for your approval/)
+    // The agent saw tool results fed back: round 3's request includes tool messages.
+    expect(requests.length).toBe(3)
+    expect((requests[2]!.messages as { role: string }[]).some((m) => m.role === "tool")).toBe(true)
+    // The draft exists and is pending — nothing was sent.
+    const drafts = inbox.drafts()
+    expect(drafts.some((d) => d.body === "Ramen at 12:30 works" && d.source === "agent")).toBe(true)
+    const sentBefore = inbox.list("sent").threads.length
+    await inbox.flush()
+    expect(inbox.list("sent").threads.length).toBe(sentBefore)
+  } finally {
+    if (originalBase === undefined) delete process.env.OPENROUTER_BASE_URL
+    else process.env.OPENROUTER_BASE_URL = originalBase
+    if (originalKey === undefined) delete process.env.OPENROUTER_API_KEY
+    else process.env.OPENROUTER_API_KEY = originalKey
+    mock.stop(true)
+  }
+})

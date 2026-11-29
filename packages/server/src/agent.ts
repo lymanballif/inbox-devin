@@ -1,32 +1,6 @@
 import type { Inbox } from "@inbox/core"
 import { parseAction, parseDraft } from "@inbox/schema"
 
-export async function ask(inbox: Inbox, prompt: string, threadId?: string) {
-  const key = process.env.OPENROUTER_API_KEY
-  if (!key) throw new HttpError(503, "Set OPENROUTER_API_KEY to use the agent")
-  const thread = threadId ? inbox.thread(threadId) : null
-  const context = thread
-    ? `Current thread "${thread.subject}":\n${thread.messages.map((m) => `From ${m.from.name} <${m.from.email}>:\n${m.body}`).join("\n\n")}`
-    : `Inbox (most recent):\n${inbox
-        .list("important", 30)
-        .threads.map((t) => `- [${t.id}] ${t.participants[0]?.name}: ${t.subject} — ${t.snippet}`)
-        .join("\n")}`
-  const response = await fetch("https://openrouter.ai/api/v1/chat/completions", {
-    method: "POST",
-    headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
-    body: JSON.stringify({
-      model: process.env.INBOX_AGENT_MODEL ?? "openrouter/auto",
-      messages: [
-        { role: "system", content: `You are the assistant inside an email client for ${inbox.account().name}. Be brief and concrete.` },
-        { role: "user", content: `${context}\n\n${prompt}` },
-      ],
-    }),
-  })
-  if (!response.ok) throw new HttpError(502, `Agent request failed: ${response.status}`)
-  const json = (await response.json()) as { choices?: { message?: { content?: string } }[] }
-  return json.choices?.[0]?.message?.content ?? ""
-}
-
 const tools = [
   {
     name: "search_mail",
@@ -54,30 +28,20 @@ const tools = [
   },
   {
     name: "draft_mail",
-    description: "Create an email draft that waits for user approval before sending. Provide to (array of emails), subject, body, and optional threadId to reply.",
+    description: "Create an email draft that waits for user approval before sending. Provide to (array of emails), subject, body, optional cc (array of emails), and optional threadId to reply.",
     inputSchema: {
       type: "object",
-      properties: { to: { type: "array", items: { type: "string" } }, subject: { type: "string" }, body: { type: "string" }, threadId: { type: "string" } },
+      properties: {
+        to: { type: "array", items: { type: "string" } },
+        cc: { type: "array", items: { type: "string" } },
+        subject: { type: "string" },
+        body: { type: "string" },
+        threadId: { type: "string" },
+      },
       required: ["to", "body"],
     },
   },
 ]
-
-type RpcRequest = { jsonrpc: "2.0"; id?: number | string; method: string; params?: Record<string, unknown> }
-
-export function mcp(inbox: Inbox, request: RpcRequest) {
-  const reply = (result: unknown) => ({ jsonrpc: "2.0", id: request.id, result })
-  if (request.method === "initialize")
-    return reply({ protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "inbox", version: "0.1.0" } })
-  if (request.method === "tools/list") return reply({ tools })
-  if (request.method === "tools/call") {
-    const args = (request.params?.arguments ?? {}) as Record<string, unknown>
-    const result = callTool(inbox, String(request.params?.name), args)
-    return reply({ content: [{ type: "text", text: JSON.stringify(result) }] })
-  }
-  if (request.method.startsWith("notifications/")) return null
-  return { jsonrpc: "2.0", id: request.id, error: { code: -32601, message: `Unknown method ${request.method}` } }
-}
 
 function callTool(inbox: Inbox, name: string, args: Record<string, unknown>) {
   if (name === "search_mail") return inbox.search(String(args.query))
@@ -86,6 +50,82 @@ function callTool(inbox: Inbox, name: string, args: Record<string, unknown>) {
   if (name === "apply_action") return inbox.act(parseAction(args)).threads
   if (name === "draft_mail") return { status: "pending_approval", draft: inbox.saveDraft(parseDraft(args), "agent") }
   throw new Error(`Unknown tool ${name}`)
+}
+
+// OpenAI/OpenRouter tool-calling shape for the in-app agent.
+const openAiTools = tools.map((tool) => ({ type: "function" as const, function: { name: tool.name, description: tool.description, parameters: tool.inputSchema } }))
+
+type ChatMessage =
+  | { role: "system" | "user"; content: string }
+  | { role: "assistant"; content: string | null; tool_calls?: { id: string; type: "function"; function: { name: string; arguments: string } }[] }
+  | { role: "tool"; tool_call_id: string; content: string }
+
+const MAX_TOOL_ROUNDS = 6
+
+export async function ask(inbox: Inbox, prompt: string, threadId?: string) {
+  const key = process.env.OPENROUTER_API_KEY
+  if (!key) throw new HttpError(503, "Set OPENROUTER_API_KEY to use the agent")
+  const thread = threadId ? inbox.thread(threadId) : null
+  const context = thread
+    ? `Current thread "${thread.subject}" (id ${thread.id}):\n${thread.messages.map((m) => `From ${m.from.name} <${m.from.email}>:\n${m.body}`).join("\n\n")}`
+    : `Inbox (most recent):\n${inbox
+        .list("important", 30)
+        .threads.map((t) => `- [${t.id}] ${t.participants[0]?.name}: ${t.subject} — ${t.snippet}`)
+        .join("\n")}`
+  const messages: ChatMessage[] = [
+    {
+      role: "system",
+      content: `You are the assistant inside an email client for ${inbox.account().name}. Be brief and concrete. You have tools to search and read mail, triage it, and create drafts. Drafts always wait for the user's explicit approval before sending — never claim something was sent. When you triage or draft, say exactly what you did.`,
+    },
+    { role: "user", content: `${context}\n\n${prompt}` },
+  ]
+  for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
+    const response = await fetch(`${process.env.OPENROUTER_BASE_URL ?? "https://openrouter.ai/api/v1"}/chat/completions`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
+      body: JSON.stringify({ model: process.env.INBOX_AGENT_MODEL ?? "openrouter/auto", messages, tools: openAiTools }),
+    })
+    if (!response.ok) throw new HttpError(502, `Agent request failed: ${response.status}`)
+    const json = (await response.json()) as { choices?: { message?: ChatMessage & { content?: string | null } }[] }
+    const message = json.choices?.[0]?.message
+    if (!message) return ""
+    messages.push({ role: "assistant", content: message.content ?? null, tool_calls: message.tool_calls })
+    if (!message.tool_calls?.length) return message.content ?? ""
+    for (const call of message.tool_calls) {
+      let result: unknown
+      try {
+        result = callTool(inbox, call.function.name, JSON.parse(call.function.arguments || "{}"))
+      } catch (error) {
+        result = { error: error instanceof Error ? error.message : String(error) }
+      }
+      messages.push({ role: "tool", tool_call_id: call.id, content: JSON.stringify(result) })
+    }
+  }
+  return "I ran into too many tool rounds — try a narrower question."
+}
+
+type RpcRequest = { jsonrpc: "2.0"; id?: number | string; method: string; params?: Record<string, unknown> }
+
+export function mcp(inbox: Inbox, request: RpcRequest) {
+  const reply = (result: unknown) => ({ jsonrpc: "2.0", id: request.id, result })
+  const fail = (code: number, message: string) => ({ jsonrpc: "2.0", id: request.id, error: { code, message } })
+  if (request.method === "initialize")
+    return reply({ protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "inbox", version: "0.1.0" } })
+  if (request.method === "tools/list") return reply({ tools })
+  if (request.method === "tools/call") {
+    const args = (request.params?.arguments ?? {}) as Record<string, unknown>
+    try {
+      const result = callTool(inbox, String(request.params?.name), args)
+      return reply({ content: [{ type: "text", text: JSON.stringify(result) }] })
+    } catch (error) {
+      // MCP tool failures are protocol-level successes with isError, except unknown tools.
+      const message = error instanceof Error ? error.message : String(error)
+      if (message.startsWith("Unknown tool")) return fail(-32602, message)
+      return reply({ content: [{ type: "text", text: message }], isError: true })
+    }
+  }
+  if (request.method.startsWith("notifications/")) return null
+  return fail(-32601, `Unknown method ${request.method}`)
 }
 
 export class HttpError extends Error {
