@@ -20,12 +20,12 @@ const people = {
   tara: { name: "Tara Quinn", email: "tara@clinic.example" },
 }
 
-type Seed = { from: Address; subject: string; body: string; important: boolean; hoursAgo: number; replies?: string[]; starred?: boolean; attachment?: boolean }
+type Seed = { from: Address; subject: string; body: string; important: boolean; hoursAgo: number; replies?: string[]; starred?: boolean; attachment?: boolean; html?: boolean }
 
 const seeds: Seed[] = [
   { from: people.sasha, subject: "Sunday afternoon", body: "Mum says she can take Pip on Sunday afternoon if we want to go to the cinema. Anything you want to see?", important: true, hoursAgo: 1 },
   { from: people.marcus, subject: "Lunch?", body: "Thai place or the new ramen counter? I can do 12:30.", important: true, hoursAgo: 1.5 },
-  { from: people.priya, subject: "Q1 planning doc, your section", body: "Hi Jordan, I've started the Q1 planning doc and left a section for sync reliability. Could you fill in the milestones by Thursday?", important: true, hoursAgo: 2 },
+  { from: people.priya, subject: "Q1 planning doc, your section", body: "Hi Jordan, I've started the Q1 planning doc and left a section for sync reliability. Could you fill in the milestones by Thursday?", important: true, hoursAgo: 2 , html: true },
   { from: people.marcus, subject: "Flaky sync test on CI", body: "Pinned and removed the retry. Twelve green runs in a row. The pull request is up if either of you wants to look.", important: true, hoursAgo: 3, replies: ["Nice — approving now.", "Merged, thanks both."] },
   { from: people.ana, subject: "Saturday?", body: "Actually the forecast says rain until 10, so maybe 10 instead? I'll text you on Saturday morning either way.", important: true, hoursAgo: 4, replies: ["10 works.", "Great, see you then.", "Bring the umbrella!"] },
   { from: people.sasha, subject: "Pip's party on Saturday", body: "Perfect. The party starts at 4 so that's plenty of time. Can you also grab candles?", important: true, hoursAgo: 5, replies: ["Will do."] },
@@ -43,6 +43,28 @@ const seeds: Seed[] = [
 ]
 
 const filler = ["Weekly metrics digest", "Invoice #4821", "Your receipt from Ferry Co.", "Release notes 4.12.3", "Standup notes", "Design crit recap", "Library hold ready", "Train tickets confirmed", "Quarterly newsletter", "Parking permit renewal"]
+
+
+function demoPdf(filename: string): Uint8Array {
+  const objects = [
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+    `<< /Length 61 >>\nstream\nBT /F1 18 Tf 72 720 Td (Demo attachment: ${filename.replace(/[()\\]/g, "")}) Tj ET\nendstream`,
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+  ]
+  let pdf = "%PDF-1.4\n"
+  const offsets: number[] = []
+  objects.forEach((body, i) => {
+    offsets.push(pdf.length)
+    pdf += `${i + 1} 0 obj\n${body}\nendobj\n`
+  })
+  const xref = pdf.length
+  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`
+  for (const offset of offsets) pdf += `${String(offset).padStart(10, "0")} 00000 n \n`
+  pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`
+  return new TextEncoder().encode(pdf)
+}
 
 export class FakeProvider implements Provider {
   readonly account = me
@@ -76,6 +98,11 @@ export class FakeProvider implements Provider {
     this.sent.push(draft)
     return { messageId: `sent-${crypto.randomUUID()}`, threadId: draft.threadId ?? `sent-thread-${crypto.randomUUID()}` }
   }
+
+  async fetchAttachment() {
+    return { data: demoPdf("menu-boards-v2.pdf"), mimeType: "application/pdf" }
+  }
+
 
   private fillers() {
     return Array.from({ length: this.extra }, (_, i) =>
@@ -111,6 +138,11 @@ function build(seed: Seed, id: string, now: number, done = false) {
     date: last - (bodies.length - 1 - i) * 1_200_000,
     unread: i === bodies.length - 1 && seed.hoursAgo < 12 && authors[i] !== me,
   }))
+  if (seed.html) {
+    const first = messages[0]!
+    first.bodyHtml = `<div style="font-family: Georgia, serif"><p>Hi Jordan,</p><p>${first.body.replace(/^Hi Jordan,\s*/, "")}</p><p>Preview image (blocked by default):</p><img src="https://example.com/tracker.png" width="1" height="1" alt=""><p>— ${seed.from.name || seed.from.email}</p></div>`
+  }
+  if (seed.attachment) messages[0]!.attachments = [{ id: `${id}-att1`, filename: "menu-boards-v2.pdf", mimeType: "application/pdf", size: 248_000 }]
   const lastMessage = messages.at(-1)!
   const thread: Thread = {
     id,
