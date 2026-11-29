@@ -517,7 +517,16 @@ function Compose() {
         <button class="ghost" data-testid="insert-snippet" onClick={() => void s.openSnippets()}>
           Snippet
         </button>
-        <label class="ghost attach-label" data-testid="attach-button">
+        <label
+          class="ghost attach-label"
+          data-testid="attach-button"
+          tabindex="0"
+          onKeyDown={(e) => {
+            if (e.key !== "Enter" && e.key !== " ") return
+            e.preventDefault()
+            e.currentTarget.querySelector("input")?.click()
+          }}
+        >
           Attach
           <input type="file" multiple style={{ display: "none" }} onChange={(e) => void s.attachFiles(e.currentTarget.files)} />
         </label>

@@ -119,7 +119,8 @@ if (method === "GET" && path === "/api/threads") {
   if (method === "GET" && path === "/api/signature") return json({ signature: inbox.store.meta("signature") ?? "" })
   if (method === "PUT" && path === "/api/signature") {
     const body = (await request.json()) as { signature?: unknown }
-    inbox.store.setMeta("signature", typeof body.signature === "string" ? body.signature.slice(0, 2000) : "")
+    if (typeof body.signature === "string" && body.signature.length > 2000) throw new HttpError(400, "Signature too long — 2000 characters max")
+    inbox.store.setMeta("signature", typeof body.signature === "string" ? body.signature : "")
     return json({ ok: true })
   }
   if (method === "GET" && path === "/api/snippets") return json({ snippets: inbox.store.snippets() })

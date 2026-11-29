@@ -3,7 +3,20 @@
 const CACHE = "inbox-shell-v1"
 
 self.addEventListener("install", (event) => {
-  event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(["/", "/manifest.webmanifest"])).then(() => self.skipWaiting()))
+  // The bundle filenames are content-hashed per build, so parse them out of the
+  // HTML and cache them up front — otherwise the first offline reopen after a
+  // single online visit can serve HTML with no JavaScript behind it.
+  event.waitUntil(
+    caches
+      .open(CACHE)
+      .then(async (cache) => {
+        await cache.addAll(["/", "/manifest.webmanifest"])
+        const html = await (await fetch("/")).text()
+        const assets = [...html.matchAll(/(?:src|href)="(\/assets\/[^"]+)"/g)].map((m) => m[1])
+        await cache.addAll(assets)
+      })
+      .then(() => self.skipWaiting())
+  )
 })
 
 self.addEventListener("activate", (event) => {
