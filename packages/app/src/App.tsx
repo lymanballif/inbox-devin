@@ -522,7 +522,9 @@ function Compose() {
           data-testid="attach-button"
           tabindex="0"
           onKeyDown={(e) => {
-            if (e.key !== "Enter" && e.key !== " ") return
+            // Modified Enter (⌘/Ctrl+Enter) is the composer's send shortcut —
+            // it must pass through untouched instead of also opening the picker.
+            if ((e.key !== "Enter" && e.key !== " ") || e.metaKey || e.ctrlKey || e.altKey) return
             e.preventDefault()
             e.currentTarget.querySelector("input")?.click()
           }}
