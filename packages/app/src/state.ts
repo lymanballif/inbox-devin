@@ -62,7 +62,7 @@ export const visible = () => {
 }
 export const accounts = () => [...new Set(state.threads.map((t) => t.accountId ?? "default"))]
 export const current = () => visible()[state.cursor]
-export const targets = () => (state.selected.length ? state.selected : state.openId ? [state.openId] : current() ? [current()!.id] : [])
+export const targets = () => (state.openId ? [state.openId] : state.selected.length ? state.selected : current() ? [current()!.id] : [])
 
 export async function boot() {
   void loadSignature()
