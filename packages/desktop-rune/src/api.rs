@@ -59,12 +59,51 @@ pub struct ThreadDetail {
     pub messages: Vec<Message>,
 }
 
+fn inbox_home() -> String {
+    std::env::var("INBOX_HOME").unwrap_or_else(|_| format!("{}/.inbox", std::env::var("HOME").unwrap_or_default()))
+}
+
+/// ureq agent trusting the inbox server's persistent local CA (written by the server
+/// when it serves TLS for LAN pairing), so a desktop on the same host validates loopback TLS.
+fn agent() -> &'static ureq::Agent {
+    use std::sync::OnceLock;
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT.get_or_init(|| {
+        let pem_path = format!("{}/ca-cert.pem", inbox_home());
+        if let Ok(pem) = std::fs::read(&pem_path) {
+            let certs: Vec<_> = rustls_pemfile::certs(&mut &pem[..]).filter_map(|c| c.ok()).collect();
+            let mut roots = rustls::RootCertStore::empty();
+            let (added, _) = roots.add_parsable_certificates(certs);
+            if added > 0 {
+                let config = rustls::ClientConfig::builder()
+                    .with_root_certificates(roots)
+                    .with_no_client_auth();
+                return ureq::AgentBuilder::new().tls_config(std::sync::Arc::new(config)).build();
+            }
+        }
+        ureq::AgentBuilder::new().build()
+    })
+}
+
 pub fn base() -> String {
-    std::env::var("INBOX_SERVER").unwrap_or_else(|_| "http://127.0.0.1:4317".to_string())
+    use std::sync::OnceLock;
+    static BASE: OnceLock<String> = OnceLock::new();
+    BASE.get_or_init(|| {
+        if let Ok(explicit) = std::env::var("INBOX_SERVER") { return explicit }
+        // A launchd/TLS server speaks https on the same port; probe it first when the
+        // local CA exists, fall back to plain loopback http otherwise.
+        let ca = format!("{}/ca-cert.pem", inbox_home());
+        if std::path::Path::new(&ca).exists() {
+            let https = "https://127.0.0.1:4317";
+            let probe = agent().get(&format!("{https}/api/drafts")).timeout(std::time::Duration::from_millis(800)).call();
+            if probe.is_ok() { return https.to_string() }
+        }
+        "http://127.0.0.1:4317".to_string()
+    }).clone()
 }
 
 pub fn fetch_threads(view: &str) -> Result<Vec<Thread>, String> {
-    let body = ureq::get(&format!("{}/api/threads?view={view}&limit=500", base()))
+    let body = agent().get(&format!("{}/api/threads?view={view}&limit=500", base()))
         .call()
         .map_err(|e| format!("{e}"))?
         .into_string()
@@ -74,7 +113,7 @@ pub fn fetch_threads(view: &str) -> Result<Vec<Thread>, String> {
 }
 
 pub fn fetch_detail(id: &str) -> Result<ThreadDetail, String> {
-    let body = ureq::get(&format!("{}/api/threads/{}", base(), id))
+    let body = agent().get(&format!("{}/api/threads/{}", base(), id))
         .call()
         .map_err(|e| format!("{e}"))?
         .into_string()
@@ -83,15 +122,56 @@ pub fn fetch_detail(id: &str) -> Result<ThreadDetail, String> {
 }
 
 pub fn act(action: &str, thread_ids: &[String]) -> Result<(), String> {
-    ureq::post(&format!("{}/api/actions", base()))
+    agent().post(&format!("{}/api/actions", base()))
         .send_json(serde_json::json!({ "type": action, "threadIds": thread_ids }))
         .map_err(|e| format!("{e}"))?;
     Ok(())
 }
 
 pub fn undo() -> Result<(), String> {
-    ureq::post(&format!("{}/api/undo", base()))
+    agent().post(&format!("{}/api/undo", base()))
         .send_json(serde_json::json!({}))
         .map_err(|e| format!("{e}"))?;
+    Ok(())
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct Draft {
+    pub id: String,
+    #[serde(rename = "threadId")]
+    pub thread_id: Option<String>,
+    pub to: Vec<Address>,
+    pub subject: String,
+    pub body: String,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct DraftsResponse {
+    drafts: Vec<Draft>,
+}
+
+pub fn fetch_drafts() -> Result<Vec<Draft>, String> {
+    let body = agent().get(&format!("{}/api/drafts", base()))
+        .call()
+        .map_err(|e| e.to_string())?
+        .into_string()
+        .map_err(|e| e.to_string())?;
+    let parsed: DraftsResponse = serde_json::from_str(&body).map_err(|e| e.to_string())?;
+    Ok(parsed.drafts)
+}
+
+pub fn approve_draft(id: &str) -> Result<(), String> {
+    agent().post(&format!("{}/api/drafts/{}/approve", base(), id))
+        .send_string("{}")
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub fn discard_draft(id: &str) -> Result<(), String> {
+    agent().delete(&format!("{}/api/drafts/{}", base(), id))
+        .call()
+        .map_err(|e| e.to_string())?;
     Ok(())
 }

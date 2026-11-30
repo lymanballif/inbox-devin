@@ -5,7 +5,7 @@
 
 mod api;
 
-use api::{Thread, ThreadDetail};
+use api::{Draft, Thread, ThreadDetail};
 use rune::tok::{self, radius, type_, TextStyle};
 use rune::{App, AppSpec, Cx, El, GrowthSpec, Key, KeyEvent, Latest, ScrollSpec, Tx, col, el, row, text};
 
@@ -13,12 +13,15 @@ use rune::{App, AppSpec, Cx, El, GrowthSpec, Key, KeyEvent, Latest, ScrollSpec, 
 enum Split {
     Important,
     Other,
+    Drafts,
 }
 
 enum Fetch {
     List(Split),
     Detail(String),
     Act(&'static str, Vec<String>),
+    DraftApprove(String),
+    DraftDiscard(String),
 }
 
 enum Answer {
@@ -30,6 +33,7 @@ enum Answer {
 struct State {
     split: Split,
     threads: Vec<Thread>,
+    drafts: Vec<Draft>,
     cursor: usize,
     open: Option<ThreadDetail>,
     offline: bool,
@@ -43,6 +47,7 @@ impl Default for State {
         let mut state = State {
             split: Split::Important,
             threads: Vec::new(),
+            drafts: Vec::new(),
             cursor: 0,
             open: None,
             offline: false,
@@ -60,12 +65,37 @@ fn fetch(what: Fetch) -> Answer {
     // request fired after each answer keeps the mailbox live without a busy loop.
     std::thread::sleep(std::time::Duration::from_millis(500));
     match what {
-        Fetch::List(split) => Answer::List(split, api::fetch_threads(match split {
-            Split::Important => "important",
-            Split::Other => "other",
-        })),
+        Fetch::List(split) => Answer::List(split, match split {
+            Split::Important => api::fetch_threads("important"),
+            Split::Other => api::fetch_threads("other"),
+            Split::Drafts => api::fetch_drafts().map(|drafts| drafts.iter().map(draft_row).collect()),
+        }),
         Fetch::Detail(id) => Answer::Detail(api::fetch_detail(&id)),
         Fetch::Act(action, ids) => Answer::Acted(api::act(action, &ids)),
+        Fetch::DraftApprove(id) => Answer::Acted(api::approve_draft(&id)),
+        Fetch::DraftDiscard(id) => Answer::Acted(api::discard_draft(&id)),
+    }
+}
+
+/// Shape an agent draft as a list row: participants are the recipients, the
+/// snippet is the body, and the reason (why the agent wrote it) rides in labels.
+fn draft_row(d: &Draft) -> Thread {
+    Thread {
+        id: d.id.clone(),
+        subject: d.subject.clone(),
+        snippet: d.reason.clone().map(|r| format!("{r} · {}", d.body)).unwrap_or_else(|| d.body.clone()),
+        participants: d.to.clone(),
+        message_count: 1,
+        last_date: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|t| t.as_millis() as f64).unwrap_or(0.0),
+        unread: false,
+        starred: false,
+        has_attachment: false,
+        important: false,
+        done: false,
+        trashed: false,
+        sent: false,
+        snoozed_until: None,
+        labels: Vec::new(),
     }
 }
 
@@ -75,7 +105,11 @@ fn refresh_list(s: &State) {
 
 fn open_thread(s: &mut State, id: String) {
     s.pending_detail = Some(id.clone());
-    s.latest.request(Fetch::Detail(id), fetch);
+    s.latest.request(Fetch::Detail(id.clone()), fetch);
+    if s.threads.iter().any(|t| t.id == id && t.unread) {
+        let read_id = id.clone();
+        std::thread::spawn(move || { let _ = api::act("read", &[read_id]); });
+    }
 }
 
 fn current_id(s: &State) -> Option<String> {
@@ -101,7 +135,7 @@ fn act(s: &mut State, action: &'static str) {
         }
         _ => {}
     }
-    s.latest.request(Fetch::Act(action, vec![id]), fetch);
+    std::thread::spawn(move || { let _ = api::act(action, &[id]); });
 }
 
 fn view(s: &State, cx: &mut Cx<State>) -> El {
@@ -125,7 +159,7 @@ fn ago(date: f64) -> String {
     if mins < 60.0 { format!("{}m", mins.max(1.0) as u32) } else if mins < 1440.0 { format!("{}h", (mins / 60.0) as u32) } else { format!("{}d", (mins / 1440.0) as u32) }
 }
 
-fn row_el(thread: &Thread, selected: bool, t: tok::Theme) -> El {
+fn row_el(thread: &Thread, selected: bool, idx: usize, t: tok::Theme) -> El {
     let id = thread.id.clone();
     let star = if thread.starred { "★ " } else { "" };
     let unread_dot = if thread.unread { "● " } else { "" };
@@ -153,7 +187,7 @@ fn row_el(thread: &Thread, selected: bool, t: tok::Theme) -> El {
         .center_y()
         .radius(radius::SM)
         .fill(if selected { t.control_off } else { t.bg })
-        .on_press(move |s: &mut State| open_thread(s, id.clone()))
+        .on_press(move |s: &mut State| { s.cursor = idx; open_thread(s, id.clone()) })
         .child(left)
         .child(middle)
         .child(right)
@@ -178,6 +212,7 @@ fn list_view(s: &State, t: tok::Theme) -> El {
     let header = row().w_full().h(48.0).px(12.0).gap(4.0).center_y().fill(t.card)
         .child(tab("Important", Split::Important))
         .child(tab("Other", Split::Other))
+        .child(tab("Drafts", Split::Drafts))
         .child(el().grow(1.0))
         .child(text(if s.offline { "offline" } else { "" }).font(type_::LABEL).color(t.text_secondary));
 
@@ -192,7 +227,7 @@ fn list_view(s: &State, t: tok::Theme) -> El {
             |s: &State, i| std::borrow::Cow::Owned(s.threads.get(i).map(|t| t.id.clone()).unwrap_or_default()),
             move |s: &State, i| {
                 let Some(thread) = s.threads.get(i) else { return el() };
-                row_el(thread, i == s.cursor, t)
+                row_el(thread, i == s.cursor, i, t)
             },
         )
         .virtual_rows_version(s.version * 4096 + count as u64);
@@ -204,7 +239,12 @@ fn list_view(s: &State, t: tok::Theme) -> El {
         .scroll(ScrollSpec::stick_bottom())
         .child(rows);
 
-    let hint = text("j/k move · Enter open · e done · s star · 1 important · 2 other · q quit")
+    let hint_text = if s.split == Split::Drafts {
+        "j/k move · Enter approve & send · d discard · 1 important · 2 other · q quit"
+    } else {
+        "j/k move · Enter open · e done · s star · 1 important · 2 other · 3 drafts · q quit"
+    };
+    let hint = text(hint_text)
         .font(type_::LABEL)
         .color(t.text_secondary);
     col().w_full().h_full().fill(t.bg)
@@ -245,18 +285,45 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         Key::Enter => {
             if s.open.is_none() {
-                if let Some(id) = current_id(s) { open_thread(s, id) }
+                if s.split == Split::Drafts {
+                    if let Some(id) = current_id(s) {
+                        if let Some(pos) = s.threads.iter().position(|t| t.id == id) {
+                            s.threads.remove(pos);
+                            s.cursor = s.cursor.min(s.threads.len().saturating_sub(1));
+                            s.version += 1;
+                        }
+                        s.latest.request(Fetch::DraftApprove(id), fetch);
+                    }
+                } else if let Some(id) = current_id(s) { open_thread(s, id) }
             }
         }
         Key::Text(ch) if ch == "j" || (ch == "n" && s.open.is_none()) => {
             if s.cursor + 1 < s.threads.len() { s.cursor += 1 }
+            if let Some(id) = current_id(s) { tx.scroll_into_view(format!("row-{id}")) }
         }
         Key::Text(ch) if ch == "k" || (ch == "p" && s.open.is_none()) => {
             s.cursor = s.cursor.saturating_sub(1);
+            if let Some(id) = current_id(s) { tx.scroll_into_view(format!("row-{id}")) }
         }
         Key::Text(ch) if ch == "e" => {
             act(s, "done");
             s.open = None;
+        }
+        Key::Text(ch) if ch == "d" && s.split == Split::Drafts => {
+            if let Some(id) = current_id(s) {
+                if let Some(pos) = s.threads.iter().position(|t| t.id == id) {
+                    s.threads.remove(pos);
+                    s.cursor = s.cursor.min(s.threads.len().saturating_sub(1));
+                    s.version += 1;
+                }
+                s.latest.request(Fetch::DraftDiscard(id), fetch);
+            }
+        }
+        Key::Text(ch) if ch == "3" => {
+            s.split = Split::Drafts;
+            s.cursor = 0;
+            s.threads = Vec::new();
+            refresh_list(s);
         }
         Key::Text(ch) if ch == "s" => {
             let starred = s.threads.get(s.cursor).map(|t| t.starred).unwrap_or(false);
@@ -265,11 +332,15 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Text(ch) if ch == "1" => {
             s.split = Split::Important;
             s.cursor = 0;
+            s.threads = Vec::new();
+            s.version += 1;
             refresh_list(s);
         }
         Key::Text(ch) if ch == "2" => {
             s.split = Split::Other;
             s.cursor = 0;
+            s.threads = Vec::new();
+            s.version += 1;
             refresh_list(s);
         }
         Key::Command('q') => tx.quit(),
