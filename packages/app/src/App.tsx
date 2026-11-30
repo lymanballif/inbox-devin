@@ -54,9 +54,6 @@ export function App() {
         <Show when={s.state.overlay === "snippets"}>
         <Snippets />
       </Show>
-      <Show when={s.state.sidebar}>
-        <ContactSidebar />
-      </Show>
       <Show when={pendingChord()}>
         {(chord) => <div class="chord" data-testid="chord">{chord()} …</div>}
       </Show>
@@ -296,7 +293,14 @@ function Row(props: { thread: Thread; index: number; top: number }) {
 function ThreadView() {
   const detail = () => (s.state.openId ? s.state.details[s.state.openId] : undefined)
   return (
-    <div class="thread" data-testid="thread">
+    <>
+      <div class="thread-bar" data-testid="thread-bar">
+        <button class="back" onClick={() => s.close()}>← Back</button>
+        <span style={{ flex: 1 }} />
+        <button onClick={() => void s.act("done")}>Done</button>
+        <button onClick={() => void s.startCompose("reply")}>Reply</button>
+      </div>
+      <div class="thread" data-testid="thread">
       <Show when={detail()} fallback={<div class="empty">Loading…</div>}>
         {(d) => (
           <>
@@ -338,17 +342,20 @@ function ThreadView() {
           </>
         )}
       </Show>
-    </div>
+      </div>
+    </>
   )
 }
 
 function Side() {
   const thread = () => (s.state.openId ? s.state.details[s.state.openId] : s.current())
   const person = () => {
+    if (s.state.sidebarContact) return s.state.sidebarContact
     const t = thread()
     if (!t) return null
     return t.participants.find((p) => p.email !== s.state.account.email) ?? t.participants[0]
   }
+  const open = (threadId: string) => s.openThreadById(threadId)
   return (
     <aside class="side">
       <Show when={person()}>
@@ -358,6 +365,24 @@ function Side() {
             <span>{p().email}</span>
           </div>
         )}
+      </Show>
+      <Show when={s.state.sidebar && s.state.sidebarContact}>
+        <div class="side-threads" data-testid="contact-sidebar">
+          <div class="side-threads-head">
+            <span>Past threads</span>
+            <button class="icon" title="Close contact sidebar (i)" onClick={() => void s.toggleSidebar()}>×</button>
+          </div>
+          <div class="side-threads-list">
+            <For each={s.state.sidebarThreads} fallback={<div class="empty">Loading…</div>}>
+              {(t) => (
+                <button class="sidebar-thread" onClick={() => open(t.id)}>
+                  <span>{t.subject || "(no subject)"}</span>
+                  <span class="sidebar-date">{new Date(t.lastDate).toLocaleDateString()}</span>
+                </button>
+              )}
+            </For>
+          </div>
+        </div>
       </Show>
       <div class="account">
         <span>{s.state.account.email}</span>
@@ -864,7 +889,6 @@ function Signature() {
         <textarea
           ref={area}
           rows={5}
-          style={{ width: "100%" }}
           value={s.state.signature}
           onKeyDown={(e) => {
             if (e.key === "Escape") s.setOverlay(null)
@@ -913,34 +937,6 @@ function Snippets() {
   )
 }
 
-function ContactSidebar() {
-  const open = (threadId: string) => s.openThreadById(threadId)
-  return (
-    <aside class="sidebar" data-testid="contact-sidebar">
-      <Show when={s.state.sidebarContact}>
-        {(contact) => (
-          <>
-            <div class="sidebar-head">
-              <strong>{contact().name || contact().email}</strong>
-              <span>{contact().email}</span>
-              <button class="ghost" onClick={() => s.toggleSidebar()}>×</button>
-            </div>
-            <div class="sidebar-threads">
-              <For each={s.state.sidebarThreads} fallback={<div class="empty">Loading…</div>}>
-                {(thread) => (
-                  <button class="sidebar-thread" onClick={() => open(thread.id)}>
-                    <span>{thread.subject || "(no subject)"}</span>
-                    <span class="sidebar-date">{new Date(thread.lastDate).toLocaleDateString()}</span>
-                  </button>
-                )}
-              </For>
-            </div>
-          </>
-        )}
-      </Show>
-    </aside>
-  )
-}
 
 function Pair() {
   return (
