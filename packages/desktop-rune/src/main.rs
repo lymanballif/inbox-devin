@@ -18,6 +18,7 @@ enum Split {
 
 enum Fetch {
     List(Split),
+    Search(String),
     Detail(String),
     Act(&'static str, Vec<String>),
     DraftApprove(String),
@@ -49,6 +50,9 @@ struct State {
     reply: TextEdit,
     last_discard: Option<std::time::Instant>,
     send_lane: Latest<SendResult>,
+    searching: bool,
+    query: TextEdit,
+    last_query: String,
     composing: bool,
     to: TextEdit,
     subject: TextEdit,
@@ -71,6 +75,9 @@ impl Default for State {
             reply: TextEdit::new(""),
             last_discard: None,
             send_lane: Latest::default(),
+            searching: false,
+            query: TextEdit::new(""),
+            last_query: String::new(),
             composing: false,
             to: TextEdit::new(""),
             subject: TextEdit::new(""),
@@ -91,6 +98,7 @@ fn fetch(what: Fetch) -> Answer {
             Split::Other => api::fetch_threads("other"),
             Split::Drafts => api::fetch_drafts().map(|drafts| drafts.iter().map(draft_row).collect()),
         }),
+        Fetch::Search(q) => Answer::List(Split::Important, api::search_threads(&q)),
         Fetch::Detail(id) => Answer::Detail(api::fetch_detail(&id)),
         Fetch::Act(action, ids) => Answer::Acted(api::act(action, &ids)),
         Fetch::DraftApprove(id) => Answer::Acted(api::approve_draft(&id)),
@@ -121,6 +129,10 @@ fn draft_row(d: &Draft) -> Thread {
 }
 
 fn refresh_list(s: &State) {
+    if s.searching && !s.query.text.trim().is_empty() {
+        s.latest.request(Fetch::Search(s.query.text.trim().to_string()), fetch);
+        return;
+    }
     s.latest.request(Fetch::List(s.split), fetch);
 }
 
@@ -326,6 +338,31 @@ fn list_view(s: &State, t: tok::Theme, inset: f32) -> El {
         .scroll(ScrollSpec::stick_bottom())
         .child(rows);
 
+    let search_bar = if s.searching {
+        col().w_full().fill(t.card).px(12.0).py(6.0).child(
+            text_input(&s.query, type_::BODY).key("search-box").label("Search").w_full().color(t.text)
+                .on_edit(|s: &mut State| &mut s.query)
+                .on_input_key(|s: &mut State, ev: &KeyEvent, tx: &mut Tx| {
+                    if ev.key == Key::Escape {
+                        s.searching = false;
+                        s.query.clear();
+                        s.threads = Vec::new();
+                        refresh_list(s);
+                        return true;
+                    }
+                    if ev.key == Key::Enter {
+                        if let Some(id) = current_id(s) { s.searching = false; open_thread(s, id) }
+                        return true;
+                    }
+                    if ev.key == Key::Tab { return true }
+                    // re-query on edit keys: the lane dedups to the latest input
+                    let _ = tx;
+                    false
+                }),
+        )
+    } else {
+        col()
+    };
     let hint_text = if s.split == Split::Drafts {
         "j/k move · Enter approve & send · d discard · 1 important · 2 other · q quit"
     } else {
@@ -336,6 +373,7 @@ fn list_view(s: &State, t: tok::Theme, inset: f32) -> El {
         .color(t.text_secondary);
     col().w_full().h_full().fill(t.bg)
         .child(header)
+        .child(search_bar)
         .child(list)
         .child(row().w_full().h(28.0).px(14.0).center_y().child(hint))
 }
@@ -411,6 +449,13 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         return false;
     }
+    if s.searching {
+        // j/k still move while typing; everything else belongs to the search input.
+        if let Key::Text(ch) = &ev.key {
+            if ch == "j" || ch == "k" { return false }
+        }
+        return false;
+    }
     if s.replying {
         let cmd_enter = ev.mods.cmd && ev.key == Key::Enter;
         if cmd_enter {
@@ -454,6 +499,10 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Text(ch) if ch == "k" || (ch == "p" && s.open.is_none()) => {
             s.cursor = s.cursor.saturating_sub(1);
             if let Some(id) = current_id(s) { tx.scroll_into_view(format!("row-{id}")) }
+        }
+        Key::Text(ch) if ch == "/" => {
+            s.searching = true;
+            tx.focus("search-box", false);
         }
         Key::Text(ch) if ch == "c" => {
             s.composing = true;
@@ -522,6 +571,7 @@ fn main() {
     });
     spec.poll = Some(|s: &mut State, _, _tx: &mut Tx| {
         let mut changed = false;
+        let q0 = s.query.text.clone();
         let v0 = s.version;
         let had_open = s.open.is_some();
         if let Some(answer) = s.latest.take() {
@@ -555,6 +605,12 @@ fn main() {
             // Continuous sync: fire the next list poll after every answer.
             refresh_list(s);
             changed = s.version != v0 || s.open.is_some() != had_open;
+        }
+        if s.searching && s.query.text.trim() != s.last_query {
+            s.last_query = s.query.text.trim().to_string();
+            if !s.last_query.is_empty() {
+                s.latest.request(Fetch::Search(s.last_query.clone()), fetch);
+            }
         }
         if let Some(result) = s.send_lane.take() {
             match result {

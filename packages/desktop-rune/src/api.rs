@@ -213,3 +213,18 @@ pub fn self_email() -> String {
         serde_json::from_str::<StatusResponse>(&body).map(|s| s.account.email).unwrap_or_default()
     }).clone()
 }
+
+pub fn search_threads(q: &str) -> Result<Vec<Thread>, String> {
+    let body = agent().get(&format!("{}/api/search?q={}", base(), urlencoding(q)))
+        .call()
+        .map_err(|e| e.to_string())?
+        .into_string()
+        .map_err(|e| e.to_string())?;
+    let v: serde_json::Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
+    let arr = v.get("threads").or_else(|| v.get("results")).cloned().unwrap_or(serde_json::Value::Array(vec![]));
+    serde_json::from_value(arr).map_err(|e| e.to_string())
+}
+
+fn urlencoding(s: &str) -> String {
+    s.chars().map(|c| if c.is_alphanumeric() || "-_.~".contains(c) { c.to_string() } else { format!("%{:02X}", c as u32) }).collect()
+}
