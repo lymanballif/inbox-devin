@@ -96,6 +96,9 @@ export function handleKey(event: KeyboardEvent) {
   const target = event.target as HTMLElement
   const typing = target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName)
   if (typing || s.state.overlay || s.state.compose || event.altKey) return
+  // Enter/Space on a focused button is its native activation — intercepting it here
+  // would both eat the click and fire an unrelated binding (reply-all on Enter).
+  if (target.tagName === "BUTTON" && (event.key === "Enter" || event.key === " ")) return
   if (["Shift", "Control", "Meta", "Alt", "CapsLock"].includes(event.key)) return
   const id = keyId(event)
   const sequence = pending ? `${pending} ${id}` : id
