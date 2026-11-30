@@ -58,6 +58,8 @@ pub struct Message {
 pub struct ThreadDetail {
     pub id: String,
     pub subject: String,
+    #[serde(default)]
+    pub starred: bool,
     pub messages: Vec<Message>,
 }
 
