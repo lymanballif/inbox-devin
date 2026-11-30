@@ -13,7 +13,7 @@ const UNDO_LIMIT = 100
 export class Inbox {
   readonly bus = new Bus()
   plugins?: PluginHost
-  private undo = new Map<string, { threads: Thread[]; unreadIds: string[] }>()
+  private undo = new Map<string, { threads: Thread[]; unreadIds: string[]; action: Action }>()
   private status: SyncStatus = { state: "idle", pending: 0 }
   private timers: ReturnType<typeof setInterval>[] = []
   private flushing: Promise<void> | null = null
@@ -103,7 +103,7 @@ export class Inbox {
   }
 
   list(view: View, limit?: number) {
-    return { threads: this.store.listThreads(view, limit), counts: this.store.counts() }
+    return { threads: this.store.listThreads(view, limit), counts: { ...this.store.counts(), drafts: this.store.listDrafts().length } }
   }
 
   thread(id: string): ThreadDetail | null {
