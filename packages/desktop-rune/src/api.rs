@@ -193,6 +193,10 @@ pub struct Draft {
     pub cc: Vec<Address>,
     pub subject: String,
     pub body: String,
+    #[serde(rename = "inReplyTo", default)]
+    pub in_reply_to: Option<String>,
+    #[serde(rename = "accountId", default)]
+    pub account_id: Option<String>,
     #[serde(default)]
     pub reason: Option<String>,
 }
@@ -210,6 +214,29 @@ pub fn fetch_drafts() -> Result<Vec<Draft>, String> {
         .map_err(|e| e.to_string())?;
     let parsed: DraftsResponse = serde_json::from_str(&body).map_err(|e| e.to_string())?;
     Ok(parsed.drafts)
+}
+
+/// Send caller-edited content for a pending draft through the server's atomic
+/// send-edited endpoint. Ok(false) means another window already handled the draft.
+pub fn send_edited_draft(id: &str, to: Vec<Address>, cc: Vec<Address>, subject: String, body: String, thread_id: Option<String>, in_reply_to: Option<String>, account_id: Option<String>) -> Result<bool, String> {
+    let addr = |list: &[Address]| list.iter().map(|a| serde_json::json!({"name": a.name, "email": a.email})).collect::<Vec<_>>();
+    let payload = serde_json::json!({
+        "to": addr(&to),
+        "cc": addr(&cc),
+        "subject": subject,
+        "body": body,
+        "threadId": thread_id,
+        "inReplyTo": in_reply_to,
+        "accountId": account_id,
+    });
+    match agent().post(&format!("{}/api/drafts/{}/send-edited", base(), id))
+        .set("origin", &base())
+        .send_string(&payload.to_string())
+    {
+        Ok(_) => Ok(true),
+        Err(ureq::Error::Status(404, _)) | Err(ureq::Error::Status(409, _)) => Ok(false),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 pub fn approve_draft(id: &str) -> Result<(), String> {

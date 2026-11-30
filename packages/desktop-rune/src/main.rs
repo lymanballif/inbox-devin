@@ -67,7 +67,7 @@ struct State {
     last_query: String,
     composing: bool,
     viewing_draft: Option<String>,
-    editing_draft: Option<String>,
+    editing_draft: Option<Draft>,
     snoozing: bool,
     to: TextEdit,
     subject: TextEdit,
@@ -253,6 +253,18 @@ fn send_compose(s: &mut State) {
         subject.clone(),
         body.clone(),
     );
+    if let Some(draft) = s.editing_draft.clone() {
+        let id = draft.id.clone();
+        s.send_lane.request((), move |_| {
+            let result = match api::send_edited_draft(&id, to, draft.cc.clone(), subject, body, draft.thread_id.clone(), draft.in_reply_to.clone(), draft.account_id.clone()) {
+                Ok(true) => Ok(()),
+                Ok(false) => Err("draft already handled elsewhere".to_string()),
+                Err(e) => Err(e),
+            };
+            SendResult::Compose(result, t0, s0, b0)
+        });
+        return;
+    }
     s.send_lane.request((), move |_| SendResult::Compose(api::send_reply(String::new(), to, subject, body), t0, s0, b0));
 }
 
@@ -544,7 +556,7 @@ fn edit_viewed_draft(s: &mut State, tx: &mut Tx) {
     s.to = TextEdit::new(&draft.to.iter().map(|a| a.email.clone()).collect::<Vec<_>>().join(", "));
     s.subject = TextEdit::new(&draft.subject);
     s.body = TextEdit::new(&draft.body);
-    s.editing_draft = Some(id);
+    s.editing_draft = Some(draft);
     s.composing = true;
     tx.focus("compose-body", false);
 }
@@ -898,9 +910,7 @@ fn main() {
                 SendResult::Compose(Ok(()), _, s0, b0) => {
                     s.sending = false;
                     if s.subject.text.trim() == s0 && s.body.text.trim() == b0 {
-                        if let Some(draft_id) = s.editing_draft.take() {
-                            std::thread::spawn(move || { let _ = api::discard_draft(&draft_id); });
-                        }
+                        s.editing_draft = None;
                         s.to.clear();
                         s.subject.clear();
                         s.body.clear();
