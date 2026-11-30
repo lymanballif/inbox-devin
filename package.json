@@ -1,0 +1,18 @@
+{
+  "name": "inbox",
+  "private": true,
+  "type": "module",
+  "workspaces": ["packages/*"],
+  "scripts": {
+    "dev": "bun run --filter @inbox/server dev & bun run --filter @inbox/app dev",
+    "server": "bun packages/server/src/main.ts",
+    "build": "bun run --filter @inbox/app build",
+    "start": "bun run build && bun packages/server/src/main.ts",
+    "test": "bun test packages",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "devDependencies": {
+    "@types/bun": "1.2.21",
+    "typescript": "5.8.3"
+  }
+}

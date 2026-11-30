@@ -1,0 +1,7 @@
+{
+  "name": "@inbox/client",
+  "private": true,
+  "type": "module",
+  "exports": { ".": "./src/index.ts" },
+  "dependencies": { "@inbox/schema": "workspace:*", "@inbox/protocol": "workspace:*" }
+}
