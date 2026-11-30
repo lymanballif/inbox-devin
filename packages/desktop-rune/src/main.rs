@@ -7,7 +7,7 @@ mod api;
 
 use api::{Draft, Thread, ThreadDetail};
 use rune::tok::{self, radius, type_, TextStyle};
-use rune::{App, AppSpec, Cx, El, GrowthSpec, Key, KeyEvent, Latest, ScrollSpec, Tx, col, el, row, text};
+use rune::{App, AppSpec, Cx, El, GrowthSpec, Key, KeyEvent, Latest, ScrollSpec, TextEdit, Tx, col, el, row, text, text_input};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Split {
@@ -40,6 +40,9 @@ struct State {
     version: u64,
     latest: Latest<Answer>,
     pending_detail: Option<String>,
+    replying: bool,
+    reply: TextEdit,
+    last_discard: Option<std::time::Instant>,
 }
 
 impl Default for State {
@@ -54,6 +57,9 @@ impl Default for State {
             version: 0,
             latest: Latest::default(),
             pending_detail: None,
+            replying: false,
+            reply: TextEdit::new(""),
+            last_discard: None,
         };
         state.latest.request(Fetch::List(Split::Important), fetch);
         state
@@ -188,7 +194,7 @@ fn row_el(thread: &Thread, selected: bool, idx: usize, t: tok::Theme) -> El {
         .center_y()
         .radius(radius::SM)
         .fill(if selected { t.control_off } else { t.bg })
-        .on_press(move |s: &mut State| { s.cursor = idx; open_thread(s, id.clone()) })
+        .on_press(move |s: &mut State| { s.cursor = idx; if s.split != Split::Drafts { open_thread(s, id.clone()) } })
         .child(left)
         .child(middle)
         .child(right)
@@ -268,16 +274,65 @@ fn detail_view(s: &State, t: tok::Theme, inset: f32) -> El {
     let back = text("← back").font(type_::LABEL).color(tok::accent(0, true))
         .padding(8.0)
         .on_press(|s: &mut State| s.open = None);
-    col().w_full().h_full().fill(t.bg)
+    let page = col().w_full().h_full().fill(t.bg)
         .child(row().w_full().h(48.0).pl(8.0 + inset).pr(8.0).center_y().fill(t.card).child(back))
         .child(text(detail.subject.clone()).font(type_::TITLE).color(t.text).padding(18.0))
-        .child(messages.scroll(ScrollSpec::stick_bottom()).shrink().min_h(0.0).grow(1.0))
-        .child(row().w_full().h(28.0).px(14.0).center_y()
-            .child(text("Esc back · e done · s star").font(type_::LABEL).color(t.text_secondary)))
+        .child(messages.scroll(ScrollSpec::stick_bottom()).shrink().min_h(0.0).grow(1.0));
+    let page = if s.replying {
+        page.child(
+            col().w_full().fill(t.card).padding(12.0).gap(6.0)
+                .child(text_input(&s.reply, type_::BODY).key("reply-box").label("Reply").w_full().min_h(60.0).color(t.text)
+                    .on_edit(|s: &mut State| &mut s.reply)
+                    .on_input_key(|s: &mut State, ev: &KeyEvent, _tx: &mut Tx| {
+                        if ev.mods.cmd && ev.key == Key::Enter {
+                            send_reply(s);
+                            return true;
+                        }
+                        if ev.key == Key::Escape {
+                            s.replying = false;
+                            s.reply.clear();
+                            return true;
+                        }
+                        false
+                    }))
+                .child(text("⌘Enter send · Esc cancel").font(type_::LABEL).color(t.text_secondary)),
+        )
+    } else {
+        page.child(row().w_full().h(28.0).px(14.0).center_y()
+            .child(text("Esc back · r reply · e done · s star").font(type_::LABEL).color(t.text_secondary)))
+    };
+    page
+}
+
+fn send_reply(s: &mut State) {
+    let Some(detail) = &s.open else { return };
+    let body = s.reply.text.trim().to_string();
+    if body.is_empty() { return }
+    // Reply to the most recent message's sender who isn't us: the last message's from.
+    let Some(last) = detail.messages.last() else { return };
+    let to = vec![api::Address { name: last.from.name.clone(), email: last.from.email.clone() }];
+    let subject = if detail.subject.starts_with("Re:") { detail.subject.clone() } else { format!("Re: {}", detail.subject) };
+    let thread_id = detail.id.clone();
+    std::thread::spawn(move || { let _ = api::send_reply(thread_id, to, subject, body); });
+    s.reply.clear();
+    s.replying = false;
 }
 
 fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    // Text inputs take their own keys; when compose lands this guard keeps typing safe.
+    if s.replying {
+        let cmd_enter = ev.mods.cmd && ev.key == Key::Enter;
+        if cmd_enter {
+            send_reply(s);
+            return true;
+        }
+        if ev.key == Key::Escape {
+            s.replying = false;
+            s.reply.clear();
+            return true;
+        }
+        // Everything else belongs to the focused text input.
+        return false;
+    }
     match &ev.key {
         Key::Escape => {
             if s.open.is_some() {
@@ -306,12 +361,19 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             s.cursor = s.cursor.saturating_sub(1);
             if let Some(id) = current_id(s) { tx.scroll_into_view(format!("row-{id}")) }
         }
+        Key::Text(ch) if ch == "r" && s.open.is_some() => {
+            s.replying = true;
+            tx.focus("reply-box", false);
+        }
         Key::Text(ch) if ch == "e" => {
             act(s, "done");
             s.open = None;
         }
-        Key::Text(ch) if ch == "d" && s.split == Split::Drafts => {
+        Key::Text(ch) if ch == "d" && s.split == Split::Drafts && s.open.is_none() => {
+            let cooled = s.last_discard.map(|t| t.elapsed().as_millis() > 400).unwrap_or(true);
+            if !cooled { return true }
             if let Some(id) = current_id(s) {
+                s.last_discard = Some(std::time::Instant::now());
                 if let Some(pos) = s.threads.iter().position(|t| t.id == id) {
                     s.threads.remove(pos);
                     s.cursor = s.cursor.min(s.threads.len().saturating_sub(1));
@@ -321,6 +383,7 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             }
         }
         Key::Text(ch) if ch == "3" => {
+            s.open = None;
             s.split = Split::Drafts;
             s.cursor = 0;
             s.threads = Vec::new();
@@ -331,6 +394,7 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             act(s, if starred { "unstar" } else { "star" });
         }
         Key::Text(ch) if ch == "1" => {
+            s.open = None;
             s.split = Split::Important;
             s.cursor = 0;
             s.threads = Vec::new();
@@ -338,6 +402,7 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             refresh_list(s);
         }
         Key::Text(ch) if ch == "2" => {
+            s.open = None;
             s.split = Split::Other;
             s.cursor = 0;
             s.threads = Vec::new();

@@ -164,6 +164,7 @@ pub fn fetch_drafts() -> Result<Vec<Draft>, String> {
 
 pub fn approve_draft(id: &str) -> Result<(), String> {
     agent().post(&format!("{}/api/drafts/{}/approve", base(), id))
+        .set("origin", &base())
         .send_string("{}")
         .map_err(|e| e.to_string())?;
     Ok(())
@@ -171,7 +172,22 @@ pub fn approve_draft(id: &str) -> Result<(), String> {
 
 pub fn discard_draft(id: &str) -> Result<(), String> {
     agent().delete(&format!("{}/api/drafts/{}", base(), id))
+        .set("origin", &base())
         .call()
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub fn send_reply(thread_id: String, to: Vec<Address>, subject: String, body: String) -> Result<(), String> {
+    let payload = serde_json::json!({
+        "to": to.iter().map(|a| serde_json::json!({"name": a.name, "email": a.email})).collect::<Vec<_>>(),
+        "subject": subject,
+        "body": body,
+        "threadId": thread_id,
+    });
+    agent().post(&format!("{}/api/send", base()))
+        .set("origin", &base())
+        .send_string(&payload.to_string())
         .map_err(|e| e.to_string())?;
     Ok(())
 }

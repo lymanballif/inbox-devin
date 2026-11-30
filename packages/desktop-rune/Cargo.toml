@@ -8,7 +8,7 @@ rune = { git = "https://github.com/anomalyco/rune", rev = "3592b1e33c4ffd62162c4
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 ureq = { version = "2", features = ["json"] }
-rustls = "0.23"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-pemfile = "2"
 
 [patch.crates-io]
