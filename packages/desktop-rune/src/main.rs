@@ -13,7 +13,6 @@ use rune::{App, AppSpec, Cx, El, GrowthSpec, Key, KeyEvent, Latest, ScrollSpec, 
 // A queue rather than a Latest lane: every `z` press must fire its own undo, and
 // Latest would drop a second press while the first is in flight.
 static UNDONE: std::sync::Mutex<Vec<()>> = std::sync::Mutex::new(Vec::new());
-static ASKED: std::sync::Mutex<Vec<Result<String, String>>> = std::sync::Mutex::new(Vec::new());
 
 static ATTACH: rune::Icon = rune::Icon { name: "attach", view: 24.0, body: r#"<path d="M16.5 6v11.5c0 2.21-1.79 4-4 4s-4-1.79-4-4V5c0-1.38 1.12-2.5 2.5-2.5s2.5 1.12 2.5 2.5v10.5c0 .55-.45 1-1 1s-1-.45-1-1V6H10v9.5c0 1.38 1.12 2.5 2.5 2.5s2.5-1.12 2.5-2.5V5c0-2.21-1.79-4-4-4S7 2.79 7 5v12.5c0 3.04 2.46 5.5 5.5 5.5s5.5-2.46 5.5-5.5V6h-1.5z" fill="currentColor"/>"# };
 static STAR: rune::Icon = rune::Icon { name: "star", view: 24.0, body: r#"<path d="M12 17.27L18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z" fill="currentColor"/>"# };
@@ -32,6 +31,7 @@ enum Fetch {
     Act(&'static str, Vec<String>),
     DraftApprove(String),
     DraftDiscard(String),
+    Ask(String, Option<String>),
 }
 
 enum SendResult {
@@ -42,6 +42,7 @@ enum SendResult {
 enum Answer {
     List(Split, Result<(Vec<Thread>, std::collections::HashMap<String, u32>), String>),
     DraftList(Result<Vec<Draft>, String>),
+    Asked(Result<String, String>),
     Search(Result<Vec<Thread>, String>),
     Detail(Result<ThreadDetail, String>),
     Acted(Result<(), String>),
@@ -134,6 +135,7 @@ fn fetch(what: Fetch) -> Answer {
         Fetch::Act(action, ids) => Answer::Acted(api::act(action, &ids)),
         Fetch::DraftApprove(id) => Answer::Acted(api::approve_draft(&id)),
         Fetch::DraftDiscard(id) => Answer::Acted(api::discard_draft(&id)),
+        Fetch::Ask(prompt, thread_id) => Answer::Asked(api::ask(&prompt, thread_id.as_deref())),
     }
 }
 
@@ -569,10 +571,7 @@ fn submit_ask(s: &mut State) {
     s.ask_busy = true;
     s.ask_answer = String::new();
     let thread_id = s.open.as_ref().map(|d| d.id.clone());
-    std::thread::spawn(move || {
-        let result = api::ask(&prompt, thread_id.as_deref());
-        if let Ok(mut q) = ASKED.lock() { q.push(result); }
-    });
+    s.latest.request(Fetch::Ask(prompt, thread_id), fetch);
 }
 
 fn ask_key(s: &mut State, ev: &KeyEvent, _tx: &mut Tx) -> bool {
@@ -793,6 +792,10 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
     }
     if s.snoozing {
+        if ev.key == Key::Escape {
+            s.snoozing = false;
+            return true;
+        }
         if let Key::Text(ch) = &ev.key {
             if let Some(idx) = ch.parse::<usize>().ok().filter(|i| (1..=4).contains(i)) {
                 pick_snooze(s, idx);
@@ -978,6 +981,13 @@ fn main() {
                 }
                 Answer::Detail(Err(_)) => s.pending_detail = None,
                 Answer::Acted(_) => {}
+                Answer::Asked(result) => {
+                    s.ask_busy = false;
+                    match result {
+                        Ok(answer) => s.ask_answer = answer,
+                        Err(err) => s.ask_answer = format!("Ask failed: {err}"),
+                    }
+                }
             }
             // Continuous sync: fire the next list poll after every answer.
             refresh_list(s);
@@ -988,17 +998,6 @@ fn main() {
             if !s.last_query.is_empty() {
                 s.latest.request(Fetch::Search(s.last_query.clone()), fetch);
             }
-        }
-        let asked = ASKED.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
-        if !asked.is_empty() {
-            for result in asked {
-                s.ask_busy = false;
-                match result {
-                    Ok(answer) => s.ask_answer = answer,
-                    Err(err) => s.ask_answer = format!("Ask failed: {err}"),
-                }
-            }
-            changed = true;
         }
         let undos = UNDONE.lock().map(|mut d| std::mem::take(&mut *d)).unwrap_or_default();
         if !undos.is_empty() {
