@@ -239,6 +239,23 @@ pub fn send_edited_draft(id: &str, to: Vec<Address>, cc: Vec<Address>, subject: 
     }
 }
 
+/// Stash an in-progress compose as a user draft so nothing is lost when the
+/// composer's single buffer is reused for editing an agent draft.
+pub fn save_draft(to: Vec<Address>, subject: String, body: String) -> Result<(), String> {
+    let payload = serde_json::json!({
+        "to": to.iter().map(|a| serde_json::json!({"name": a.name, "email": a.email})).collect::<Vec<_>>(),
+        "cc": [],
+        "subject": subject,
+        "body": body,
+        "threadId": serde_json::Value::Null,
+    });
+    agent().post(&format!("{}/api/drafts", base()))
+        .set("origin", &base())
+        .send_string(&payload.to_string())
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 pub fn approve_draft(id: &str) -> Result<(), String> {
     agent().post(&format!("{}/api/drafts/{}/approve", base(), id))
         .set("origin", &base())

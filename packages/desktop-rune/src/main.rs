@@ -553,6 +553,20 @@ fn discard_viewed_draft(s: &mut State) {
 fn edit_viewed_draft(s: &mut State, tx: &mut Tx) {
     let Some(id) = s.viewing_draft.take() else { return };
     let Some(draft) = s.drafts.iter().find(|d| d.id == id).cloned() else { return };
+    // A dirty composer holds an unsent new message: stash it as a user draft
+    // before reusing the buffer, unless it's this same draft's edit session.
+    let dirty = !s.to.text.trim().is_empty() || !s.subject.text.trim().is_empty() || !s.body.text.trim().is_empty();
+    let same_edit = s.editing_draft.as_ref().is_some_and(|d| d.id == id)
+        || (s.to.text.trim() == draft.to.iter().map(|a| a.email.clone()).collect::<Vec<_>>().join(", ")
+            && s.subject.text.trim() == draft.subject.trim()
+            && s.body.text.trim() == draft.body.trim());
+    if dirty && !same_edit {
+        let to = s.to.text.split(',').map(|e| api::Address { name: String::new(), email: e.trim().to_string() })
+            .filter(|a| !a.email.is_empty()).collect::<Vec<_>>();
+        let subject = s.subject.text.trim().to_string();
+        let body = s.body.text.trim().to_string();
+        std::thread::spawn(move || { let _ = api::save_draft(to, subject, body); });
+    }
     s.to = TextEdit::new(&draft.to.iter().map(|a| a.email.clone()).collect::<Vec<_>>().join(", "));
     s.subject = TextEdit::new(&draft.subject);
     s.body = TextEdit::new(&draft.body);
