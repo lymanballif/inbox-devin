@@ -1031,8 +1031,13 @@ fn main() {
                         s.composing = false;
                     }
                 }
-                SendResult::Compose(Err(_), _, _, _) => {
+                SendResult::Compose(Err(err), _, _, _) => {
                     s.sending = false;
+                    if err.contains("already handled") {
+                        // The draft is gone server-side: the buffer is now a plain
+                        // new message, and retrying must not target the dead draft.
+                        s.editing_draft = None;
+                    }
                     s.offline = true;
                 }
             }
