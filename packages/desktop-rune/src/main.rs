@@ -140,7 +140,8 @@ fn act(s: &mut State, action: &'static str) {
 
 fn view(s: &State, cx: &mut Cx<State>) -> El {
     let t = tok::theme(cx.system_dark());
-    if s.open.is_some() { detail_view(s, t) } else { list_view(s, t) }
+    let inset = cx.chrome_insets().leading;
+    if s.open.is_some() { detail_view(s, t, inset) } else { list_view(s, t, inset) }
 }
 
 fn names(t: &Thread) -> String {
@@ -193,7 +194,7 @@ fn row_el(thread: &Thread, selected: bool, idx: usize, t: tok::Theme) -> El {
         .child(right)
 }
 
-fn list_view(s: &State, t: tok::Theme) -> El {
+fn list_view(s: &State, t: tok::Theme, inset: f32) -> El {
     let tab = |label: &'static str, split: Split| {
         let active = s.split == split;
         text(label)
@@ -209,7 +210,7 @@ fn list_view(s: &State, t: tok::Theme) -> El {
                 }
             })
     };
-    let header = row().w_full().h(48.0).px(12.0).gap(4.0).center_y().fill(t.card)
+    let header = row().w_full().h(48.0).pl(12.0 + inset).pr(12.0).gap(4.0).center_y().fill(t.card)
         .child(tab("Important", Split::Important))
         .child(tab("Other", Split::Other))
         .child(tab("Drafts", Split::Drafts))
@@ -253,7 +254,7 @@ fn list_view(s: &State, t: tok::Theme) -> El {
         .child(row().w_full().h(28.0).px(14.0).center_y().child(hint))
 }
 
-fn detail_view(s: &State, t: tok::Theme) -> El {
+fn detail_view(s: &State, t: tok::Theme, inset: f32) -> El {
     let Some(detail) = &s.open else { return el() };
     let mut messages = col().w_full().gap(14.0).padding(18.0);
     for m in &detail.messages {
@@ -268,7 +269,7 @@ fn detail_view(s: &State, t: tok::Theme) -> El {
         .padding(8.0)
         .on_press(|s: &mut State| s.open = None);
     col().w_full().h_full().fill(t.bg)
-        .child(row().w_full().h(48.0).px(8.0).center_y().fill(t.card).child(back))
+        .child(row().w_full().h(48.0).pl(8.0 + inset).pr(8.0).center_y().fill(t.card).child(back))
         .child(text(detail.subject.clone()).font(type_::TITLE).color(t.text).padding(18.0))
         .child(messages.scroll(ScrollSpec::stick_bottom()).shrink().min_h(0.0).grow(1.0))
         .child(row().w_full().h(28.0).px(14.0).center_y()
@@ -355,14 +356,24 @@ fn main() {
     spec.setup = Some(|s: &mut State, waker| s.latest.set_waker(waker));
     spec.poll = Some(|s: &mut State, _, _tx: &mut Tx| {
         let mut changed = false;
+        let v0 = s.version;
+        let had_open = s.open.is_some();
         if let Some(answer) = s.latest.take() {
                     match answer {
                 Answer::List(split, Ok(threads)) => {
                     if split == s.split {
+                        let same = threads.len() == s.threads.len()
+                            && threads.iter().zip(s.threads.iter()).all(|(a, b)| {
+                                a.id == b.id && a.unread == b.unread && a.starred == b.starred && a.message_count == b.message_count
+                            });
+                        if same {
+                            s.offline = false;
+                        } else {
                         s.threads = threads;
                         s.cursor = s.cursor.min(s.threads.len().saturating_sub(1));
                         s.offline = false;
                         s.version += 1;
+                        }
                     }
                 }
                 Answer::List(_, Err(_)) => s.offline = true,
@@ -377,7 +388,7 @@ fn main() {
             }
             // Continuous sync: fire the next list poll after every answer.
             refresh_list(s);
-            changed = true;
+            changed = s.version != v0 || s.open.is_some() != had_open;
         }
         changed
     });
