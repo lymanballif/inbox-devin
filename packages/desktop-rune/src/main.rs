@@ -7,7 +7,10 @@ mod api;
 
 use api::{Draft, Thread, ThreadDetail};
 use rune::tok::{self, radius, type_, TextStyle};
-use rune::{App, AppSpec, Cx, El, GrowthSpec, Key, KeyEvent, Latest, ScrollSpec, TextEdit, Tx, col, el, row, text, text_input};
+use rune::{App, AppSpec, Cx, El, GrowthSpec, Key, KeyEvent, Latest, ScrollSpec, TextEdit, Tx, col, el, icon, row, text, text_input};
+
+static ATTACH: rune::Icon = rune::Icon { name: "attach", view: 24.0, body: r#"<path d="M16.5 6v11.5c0 2.21-1.79 4-4 4s-4-1.79-4-4V5c0-1.38 1.12-2.5 2.5-2.5s2.5 1.12 2.5 2.5v10.5c0 .55-.45 1-1 1s-1-.45-1-1V6H10v9.5c0 1.38 1.12 2.5 2.5 2.5s2.5-1.12 2.5-2.5V5c0-2.21-1.79-4-4-4S7 2.79 7 5v12.5c0 3.04 2.46 5.5 5.5 5.5s5.5-2.46 5.5-5.5V6h-1.5z" fill="currentColor"/>"# };
+static STAR: rune::Icon = rune::Icon { name: "star", view: 24.0, body: r#"<path d="M12 17.27L18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z" fill="currentColor"/>"# };
 
 #[derive(Clone, Copy, PartialEq)]
 enum Split {
@@ -53,6 +56,7 @@ struct State {
     send_lane: Latest<SendResult>,
     sending: bool,
     searching: bool,
+    loaded: bool,
     query: TextEdit,
     last_query: String,
     composing: bool,
@@ -79,6 +83,7 @@ impl Default for State {
             send_lane: Latest::default(),
             sending: false,
             searching: false,
+            loaded: false,
             query: TextEdit::new(""),
             last_query: String::new(),
             composing: false,
@@ -183,9 +188,10 @@ fn act(s: &mut State, action: &'static str) {
 }
 
 fn view(s: &State, cx: &mut Cx<State>) -> El {
-    let t = tok::theme(cx.system_dark());
+    let dark = cx.system_dark();
+    let t = tok::theme(dark);
     let inset = cx.chrome_insets().leading;
-    if s.composing { compose_view(s, t, inset) } else if s.open.is_some() { detail_view(s, t, inset) } else { list_view(s, t, inset) }
+    if s.composing { compose_view(s, t, inset) } else if s.open.is_some() { detail_view(s, t, inset, dark) } else { list_view(s, t, inset, dark) }
 }
 
 fn field(label: &'static str, edit: &TextEdit, key: &'static str, lines: f32, t: tok::Theme) -> El {
@@ -267,24 +273,38 @@ fn ago(date: f64) -> String {
     if mins < 60.0 { format!("{}m", mins.max(1.0) as u32) } else if mins < 1440.0 { format!("{}h", (mins / 60.0) as u32) } else { format!("{}d", (mins / 1440.0) as u32) }
 }
 
-fn row_el(thread: &Thread, selected: bool, idx: usize, t: tok::Theme) -> El {
+fn row_el(thread: &Thread, selected: bool, idx: usize, t: tok::Theme, dark: bool) -> El {
     let id = thread.id.clone();
-    let star = if thread.starred { "★ " } else { "" };
-    let unread_dot = if thread.unread { "● " } else { "" };
-    let attach = if thread.has_attachment { " 📎" } else { "" };
     let count = if thread.message_count > 1 { format!(" {}", thread.message_count) } else { String::new() };
-    let left = text(format!("{unread_dot}{}{count}", names(thread)))
-        .font(type_::BODY)
-        .color(if thread.unread { t.text } else { t.text_secondary })
-        .w(190.0)
-        .truncate();
-    let middle = text(format!("{} — {star}{}{attach}", thread.subject, thread.snippet))
+    let dot = if thread.unread {
+        text("\u{25cf}").font(type_::LABEL).color(tok::accent(0, dark)).w(14.0)
+    } else {
+        el().w(14.0)
+    };
+    let left = text(format!("{}{}", names(thread), count))
         .font(if thread.unread { TextStyle { weight: 700.0, ..type_::BODY } } else { type_::BODY })
         .color(if thread.unread { t.text } else { t.text_secondary })
+        .w(160.0)
+        .truncate();
+    let subject = text(thread.subject.clone())
+        .font(if thread.unread { TextStyle { weight: 700.0, ..type_::BODY } } else { type_::BODY })
+        .color(t.text)
+        .shrink()
+        .truncate();
+    let snippet = text(format!("  {}", thread.snippet))
+        .font(type_::BODY)
+        .color(t.text_secondary)
         .grow(1.0)
         .shrink()
         .min_w(0.0)
         .truncate();
+    let mut flags = row().gap(8.0).center_y();
+    if thread.starred {
+        flags = flags.child(icon(&STAR, 12.0).color(tok::accent(0, dark)));
+    }
+    if thread.has_attachment {
+        flags = flags.child(icon(&ATTACH, 12.0).color(t.text_secondary));
+    }
     let right = text(ago(thread.last_date)).font(type_::LABEL).color(t.text_secondary);
     row()
         .key(format!("row-{id}"))
@@ -302,12 +322,15 @@ fn row_el(thread: &Thread, selected: bool, idx: usize, t: tok::Theme) -> El {
                 open_thread(s, id.clone());
             }
         })
+        .child(dot)
         .child(left)
-        .child(middle)
+        .child(subject)
+        .child(snippet)
+        .child(flags)
         .child(right)
 }
 
-fn list_view(s: &State, t: tok::Theme, inset: f32) -> El {
+fn list_view(s: &State, t: tok::Theme, inset: f32, dark: bool) -> El {
     let tab = |label: &'static str, split: Split| {
         let active = s.split == split;
         text(label)
@@ -341,7 +364,7 @@ fn list_view(s: &State, t: tok::Theme, inset: f32) -> El {
             |s: &State, i| std::borrow::Cow::Owned(s.threads.get(i).map(|t| t.id.clone()).unwrap_or_default()),
             move |s: &State, i| {
                 let Some(thread) = s.threads.get(i) else { return el() };
-                row_el(thread, i == s.cursor, i, t)
+                row_el(thread, i == s.cursor, i, t, dark)
             },
         )
         .virtual_rows_version(s.version * 4096 + count as u64);
@@ -350,8 +373,22 @@ fn list_view(s: &State, t: tok::Theme, inset: f32) -> El {
         .grow(1.0)
         .shrink()
         .min_h(0.0)
-        .scroll(ScrollSpec::stick_bottom())
+        .scroll(ScrollSpec::default())
         .child(rows);
+    let body = if count == 0 {
+        let msg = if !s.loaded && !s.offline {
+            "Loading\u{2026}"
+        } else if s.searching {
+            "No results"
+        } else if s.split == Split::Drafts {
+            "No drafts awaiting approval"
+        } else {
+            "Inbox zero. Nice."
+        };
+        col().w_full().grow(1.0).center().child(text(msg).font(type_::BODY).color(t.text_secondary))
+    } else {
+        list
+    };
 
     let search_bar = if s.searching {
         col().w_full().fill(t.card).px(12.0).py(6.0).child(
@@ -386,10 +423,12 @@ fn list_view(s: &State, t: tok::Theme, inset: f32) -> El {
     } else {
         col()
     };
-    let hint_text = if s.split == Split::Drafts {
-        "j/k move · Enter approve & send · d discard · 1 important · 2 other · q quit"
+    let hint_text = if s.sending {
+        "Sending\u{2026}"
+    } else if s.split == Split::Drafts {
+        "j/k move · Enter approve & send · d discard · c compose · / search · 1 important · 2 other · q quit"
     } else {
-        "j/k move · Enter open · e done · s star · 1 important · 2 other · 3 drafts · q quit"
+        "j/k move · Enter open · e done · s star · z undo · c compose · / search · 1/2/3 splits · q quit"
     };
     let hint = text(hint_text)
         .font(type_::LABEL)
@@ -397,11 +436,11 @@ fn list_view(s: &State, t: tok::Theme, inset: f32) -> El {
     col().w_full().h_full().fill(t.bg)
         .child(header)
         .child(search_bar)
-        .child(list)
+        .child(body)
         .child(row().w_full().h(28.0).px(14.0).center_y().child(hint))
 }
 
-fn detail_view(s: &State, t: tok::Theme, inset: f32) -> El {
+fn detail_view(s: &State, t: tok::Theme, inset: f32, dark: bool) -> El {
     let Some(detail) = &s.open else { return el() };
     let mut messages = col().w_full().gap(14.0).padding(18.0);
     for m in &detail.messages {
@@ -409,10 +448,10 @@ fn detail_view(s: &State, t: tok::Theme, inset: f32) -> El {
         let head = row().w_full().center_y().gap(8.0)
             .child(text(who).font(TextStyle { weight: 700.0, ..type_::LABEL }).color(t.text))
             .child(text(ago(m.date)).font(type_::LABEL).color(t.text_secondary));
-        let body = text(m.body.clone()).font(type_::BODY).color(t.text).w_full();
+        let body = text(m.body.clone()).font(type_::BODY).color(t.text).w_full().wrap();
         messages = messages.child(col().w_full().gap(6.0).child(head).child(body));
     }
-    let back = text("← back").font(type_::LABEL).color(tok::accent(0, true))
+    let back = text("← back").font(type_::LABEL).color(tok::accent(0, dark))
         .padding(8.0)
         .on_press(|s: &mut State| { s.open = None; s.replying = false; s.reply.clear() });
     let page = col().w_full().h_full().fill(t.bg)
@@ -565,6 +604,9 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             };
             act(s, if starred { "unstar" } else { "star" });
         }
+        Key::Text(ch) if ch == "z" => {
+            std::thread::spawn(|| { let _ = api::undo(); });
+        }
         Key::Text(ch) if ch == "1" => {
             s.open = None;
             s.split = Split::Important;
@@ -602,6 +644,7 @@ fn main() {
         if let Some(answer) = s.latest.take() {
                     match answer {
                 Answer::List(split, Ok(threads)) => {
+                    s.loaded = true;
                     if split == s.split {
                         let same = threads.len() == s.threads.len()
                             && threads.iter().zip(s.threads.iter()).all(|(a, b)| {
