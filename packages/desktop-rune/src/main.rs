@@ -40,6 +40,7 @@ enum SendResult {
 
 enum Answer {
     List(Split, Result<Vec<Thread>, String>),
+    DraftList(Result<Vec<Draft>, String>),
     Search(Result<Vec<Thread>, String>),
     Detail(Result<ThreadDetail, String>),
     Acted(Result<(), String>),
@@ -65,6 +66,9 @@ struct State {
     query: TextEdit,
     last_query: String,
     composing: bool,
+    viewing_draft: Option<String>,
+    editing_draft: Option<String>,
+    snoozing: bool,
     to: TextEdit,
     subject: TextEdit,
     body: TextEdit,
@@ -92,6 +96,9 @@ impl Default for State {
             query: TextEdit::new(""),
             last_query: String::new(),
             composing: false,
+            viewing_draft: None,
+            editing_draft: None,
+            snoozing: false,
             to: TextEdit::new(""),
             subject: TextEdit::new(""),
             body: TextEdit::new(""),
@@ -109,7 +116,7 @@ fn fetch(what: Fetch) -> Answer {
         Fetch::List(split) => Answer::List(split, match split {
             Split::Important => api::fetch_threads("important"),
             Split::Other => api::fetch_threads("other"),
-            Split::Drafts => api::fetch_drafts().map(|drafts| drafts.iter().map(draft_row).collect()),
+            Split::Drafts => return Answer::DraftList(api::fetch_drafts()),
         }),
         Fetch::Search(q) => Answer::Search(api::search_threads(&q)),
         Fetch::Detail(id) => Answer::Detail(api::fetch_detail(&id)),
@@ -196,7 +203,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     let dark = cx.system_dark();
     let t = tok::theme(dark);
     let inset = cx.chrome_insets().leading;
-    if s.composing { compose_view(s, t, inset) } else if s.open.is_some() { detail_view(s, t, inset, dark) } else { list_view(s, t, inset, dark) }
+    if s.composing { compose_view(s, t, inset) } else if s.viewing_draft.is_some() { draft_view(s, t, inset, dark) } else if s.snoozing { snooze_view(s, t, inset) } else if s.open.is_some() { detail_view(s, t, inset, dark) } else { list_view(s, t, inset, dark) }
 }
 
 fn field(label: &'static str, edit: &TextEdit, key: &'static str, lines: f32, t: tok::Theme) -> El {
@@ -510,6 +517,130 @@ fn send_reply(s: &mut State) {
     // Composer stays open with its text until the lane confirms the send.
 }
 
+
+fn approve_viewed_draft(s: &mut State) {
+    let Some(id) = s.viewing_draft.take() else { return };
+    if let Some(pos) = s.threads.iter().position(|t| t.id == id) {
+        s.threads.remove(pos);
+        s.cursor = s.cursor.min(s.threads.len().saturating_sub(1));
+        s.version += 1;
+    }
+    s.latest.request(Fetch::DraftApprove(id), fetch);
+}
+
+fn discard_viewed_draft(s: &mut State) {
+    let Some(id) = s.viewing_draft.take() else { return };
+    if let Some(pos) = s.threads.iter().position(|t| t.id == id) {
+        s.threads.remove(pos);
+        s.cursor = s.cursor.min(s.threads.len().saturating_sub(1));
+        s.version += 1;
+    }
+    s.latest.request(Fetch::DraftDiscard(id), fetch);
+}
+
+fn edit_viewed_draft(s: &mut State, tx: &mut Tx) {
+    let Some(id) = s.viewing_draft.take() else { return };
+    let Some(draft) = s.drafts.iter().find(|d| d.id == id).cloned() else { return };
+    s.to = TextEdit::new(&draft.to.iter().map(|a| a.email.clone()).collect::<Vec<_>>().join(", "));
+    s.subject = TextEdit::new(&draft.subject);
+    s.body = TextEdit::new(&draft.body);
+    s.editing_draft = Some(id);
+    s.composing = true;
+    tx.focus("compose-body", false);
+}
+
+fn move_draft_cursor(s: &mut State, delta: isize, tx: &mut Tx) {
+    if s.threads.is_empty() { return }
+    let next = (s.cursor as isize + delta).clamp(0, s.threads.len() as isize - 1) as usize;
+    s.cursor = next;
+    if let Some(id) = current_id(s) {
+        s.viewing_draft = Some(id.clone());
+        tx.scroll_into_view(format!("row-{id}"));
+    }
+}
+
+fn snooze_options() -> [(f64, &'static str); 4] {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as f64).unwrap_or(0.0);
+    [
+        (now + 3.0 * 3_600_000.0, "Later today"),
+        (morning(1.0), "Tomorrow morning"),
+        (morning(3.0), "In 3 days"),
+        (morning(7.0), "In 7 days"),
+    ]
+}
+
+fn morning(days: f64) -> f64 {
+    // Rough local-time-free approximation: now + days, snapped to 8am UTC.
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as f64).unwrap_or(0.0);
+    let day = 86_400_000.0;
+    let target = now + days * day;
+    (target / day).floor() * day + 8.0 * 3_600_000.0
+}
+
+fn pick_snooze(s: &mut State, idx: usize) {
+    let (until, _) = snooze_options()[idx - 1];
+    s.snoozing = false;
+    let id = s.open.as_ref().map(|d| d.id.clone()).or_else(|| current_id(s));
+    let Some(id) = id else { return };
+    if let Some(pos) = s.threads.iter().position(|t| t.id == id) {
+        s.threads.remove(pos);
+        s.cursor = s.cursor.min(s.threads.len().saturating_sub(1));
+        s.version += 1;
+    }
+    s.open = None;
+    std::thread::spawn(move || { let _ = api::snooze(&[id], until); });
+}
+
+fn snooze_view(s: &State, t: tok::Theme, inset: f32) -> El {
+    let _ = inset;
+    let mut options = col().w_full().gap(4.0).padding(14.0);
+    for (i, (_, label)) in snooze_options().iter().enumerate() {
+        let idx = i + 1;
+        options = options.child(
+            row().w_full().padding(10.0).radius(radius::SM).fill(t.card)
+                .on_press(move |s: &mut State| pick_snooze(s, idx))
+                .child(text(*label).font(type_::BODY).color(t.text).grow(1.0))
+                .child(text(format!("{idx}")).font(type_::LABEL).color(t.text_secondary)),
+        );
+    }
+    col().w_full().h_full().fill(t.bg)
+        .child(row().w_full().h(48.0).pl(12.0 + inset).pr(12.0).center_y().fill(t.card)
+            .child(text("Remind me").font(type_::TITLE).color(t.text)))
+        .child(options)
+        .child(el().grow(1.0))
+        .child(row().w_full().h(28.0).px(14.0).center_y()
+            .child(text("1-4 pick · Esc cancel").font(type_::LABEL).color(t.text_secondary)))
+}
+
+fn draft_view(s: &State, t: tok::Theme, inset: f32, dark: bool) -> El {
+    let Some(id) = &s.viewing_draft else { return el() };
+    let Some(draft) = s.drafts.iter().find(|d| &d.id == id) else { return el() };
+    let back = text("\u{2190} back").font(type_::LABEL).color(tok::accent(0, dark))
+        .padding(8.0)
+        .on_press(|s: &mut State| { s.viewing_draft = None });
+    let to_line = format!("To: {}", draft.to.iter().map(|a| a.email.clone()).collect::<Vec<_>>().join(", "));
+    let cc_line = if draft.cc.is_empty() { String::new() } else { format!("Cc: {}", draft.cc.iter().map(|a| a.email.clone()).collect::<Vec<_>>().join(", ")) };
+    let mut meta = col().w_full().gap(4.0)
+        .child(text(to_line).font(type_::LABEL).color(t.text_secondary));
+    if !cc_line.is_empty() {
+        meta = meta.child(text(cc_line).font(type_::LABEL).color(t.text_secondary));
+    }
+    if let Some(reason) = &draft.reason {
+        meta = meta.child(text(format!("agent: {reason}")).font(type_::LABEL).color(tok::accent(0, dark)));
+    }
+    let body = text(draft.body.clone()).font(type_::BODY).color(t.text).w_full().wrap();
+    col().w_full().h_full().fill(t.bg)
+        .child(row().w_full().h(48.0).pl(8.0 + inset).pr(8.0).center_y().fill(t.card)
+            .child(back)
+            .child(text("  Draft — review before sending").font(type_::LABEL).color(t.text_secondary)))
+        .child(col().w_full().padding(18.0).gap(12.0).scroll(ScrollSpec::default()).shrink().min_h(0.0).grow(1.0)
+            .child(text(draft.subject.clone()).font(type_::TITLE).color(t.text))
+            .child(meta)
+            .child(body))
+        .child(row().w_full().h(28.0).px(14.0).center_y()
+            .child(text("\u{2318}Enter approve & send · e edit · d discard · j/k next/prev · Esc back").font(type_::LABEL).color(t.text_secondary)))
+}
+
 fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.composing {
         if ev.key == Key::Escape {
@@ -535,8 +666,40 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         // Everything else belongs to the focused text input.
         return false;
     }
+    if s.viewing_draft.is_some() {
+        if ev.mods.cmd && ev.key == Key::Enter {
+            approve_viewed_draft(s);
+            return true;
+        }
+        if let Key::Text(ch) = &ev.key {
+            match ch.as_str() {
+                "d" => { discard_viewed_draft(s); return true }
+                "e" => { edit_viewed_draft(s, tx); return true }
+                "j" => { move_draft_cursor(s, 1, tx); return true }
+                "k" => { move_draft_cursor(s, -1, tx); return true }
+                _ => {}
+            }
+        }
+    }
+    if s.snoozing {
+        if let Key::Text(ch) = &ev.key {
+            if let Some(idx) = ch.parse::<usize>().ok().filter(|i| (1..=4).contains(i)) {
+                pick_snooze(s, idx);
+                return true;
+            }
+        }
+        return true;
+    }
     match &ev.key {
         Key::Escape => {
+            if s.viewing_draft.is_some() {
+                s.viewing_draft = None;
+                return true;
+            }
+            if s.snoozing {
+                s.snoozing = false;
+                return true;
+            }
             if s.open.is_some() {
                 s.open = None;
                 s.replying = false;
@@ -546,14 +709,7 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Enter => {
             if s.open.is_none() {
                 if s.split == Split::Drafts {
-                    if let Some(id) = current_id(s) {
-                        if let Some(pos) = s.threads.iter().position(|t| t.id == id) {
-                            s.threads.remove(pos);
-                            s.cursor = s.cursor.min(s.threads.len().saturating_sub(1));
-                            s.version += 1;
-                        }
-                        s.latest.request(Fetch::DraftApprove(id), fetch);
-                    }
+                    if let Some(id) = current_id(s) { s.viewing_draft = Some(id) }
                 } else if let Some(id) = current_id(s) { open_thread(s, id) }
             }
         }
@@ -608,6 +764,9 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 s.threads.get(s.cursor).map(|t| t.starred).unwrap_or(false)
             };
             act(s, if starred { "unstar" } else { "star" });
+        }
+        Key::Text(ch) if ch == "h" && s.split != Split::Drafts => {
+            s.snoozing = true;
         }
         Key::Text(ch) if ch == "z" => {
             std::thread::spawn(|| {
@@ -669,6 +828,17 @@ fn main() {
                         }
                     }
                 }
+                Answer::DraftList(Ok(drafts)) => {
+                    if s.split == Split::Drafts {
+                        s.drafts = drafts;
+                        s.threads = s.drafts.iter().map(draft_row).collect();
+                        s.cursor = s.cursor.min(s.threads.len().saturating_sub(1));
+                        s.offline = false;
+                        s.loaded = true;
+                        s.version += 1;
+                    }
+                }
+                Answer::DraftList(Err(_)) => s.offline = true,
                 Answer::Search(Ok(threads)) => {
                     if s.searching {
                         s.threads = threads;
@@ -728,6 +898,9 @@ fn main() {
                 SendResult::Compose(Ok(()), _, s0, b0) => {
                     s.sending = false;
                     if s.subject.text.trim() == s0 && s.body.text.trim() == b0 {
+                        if let Some(draft_id) = s.editing_draft.take() {
+                            std::thread::spawn(move || { let _ = api::discard_draft(&draft_id); });
+                        }
                         s.to.clear();
                         s.subject.clear();
                         s.body.clear();

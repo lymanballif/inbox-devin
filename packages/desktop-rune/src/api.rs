@@ -155,6 +155,18 @@ pub fn act_silent(action: &str, thread_ids: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+pub fn snooze(thread_ids: &[String], until: f64) -> Result<(), String> {
+    let resp = agent().post(&format!("{}/api/actions", base()))
+        .send_json(serde_json::json!({ "type": "snooze", "threadIds": thread_ids, "until": until }))
+        .map_err(|e| format!("{e}"))?;
+    let body = resp.into_string().map_err(|e| format!("{e}"))?;
+    let v = serde_json::from_str::<serde_json::Value>(&body).map_err(|e| format!("bad json: {e}"))?;
+    if let Some(id) = v.get("undoId").and_then(|u| u.as_str()) {
+        if let Ok(mut s) = UNDO_STACK.lock() { s.push(id.to_string()); }
+    }
+    Ok(())
+}
+
 pub fn undo() -> Result<(), String> {
     // The action being undone may still be in flight: its token only lands when the
     // response does. Wait briefly rather than reverting an older action instead.
