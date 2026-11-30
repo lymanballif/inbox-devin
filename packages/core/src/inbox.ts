@@ -128,7 +128,7 @@ export class Inbox {
     })
     after.forEach((thread) => this.bus.publish({ type: "thread.updated", thread }))
     const undoId = crypto.randomUUID()
-    this.undo.set(undoId, { threads: before, unreadIds })
+    this.undo.set(undoId, { threads: before, unreadIds, action })
     if (this.undo.size > UNDO_LIMIT) this.undo.delete(this.undo.keys().next().value!)
     this.publishStatus()
     void this.flush()
@@ -143,7 +143,10 @@ export class Inbox {
     // Undo only flips the flags the action changed, so later changes (e.g. a reply) survive.
     const reverted = this.store.getThreads(before.map((t) => t.id)).map((now) => {
       const prev = before.find((t) => t.id === now.id)!
-      const inverse = inverseActions(now, prev)
+      // Only revert flags the original action itself touches: the raw diff cannot
+      // tell the action's own changes from later ones, so undoing a star after the
+      // conversation was read would otherwise spuriously mark it unread again.
+      const inverse = inverseActions(now, prev).filter((a) => UNDO_DOMAINS[entry.action.type]?.includes(a.type))
       return { thread: inverse.reduce(applyAction, now), inverse }
     })
     this.store.transaction(() =>
@@ -445,6 +448,23 @@ export class Inbox {
   private publishStatus() {
     this.bus.publish({ type: "sync.status", status: this.syncStatus() })
   }
+}
+
+// Which inverse action types undoing each action may emit. Snooze and done are
+// coupled both ways (snooze clears done; done clears the snooze), so they share
+// a domain; everything else reverts only its own flag.
+const UNDO_DOMAINS: Record<string, Action["type"][]> = {
+  star: ["star", "unstar"],
+  unstar: ["star", "unstar"],
+  read: ["read", "unread"],
+  unread: ["read", "unread"],
+  done: ["done", "undone", "snooze"],
+  undone: ["done", "undone", "snooze"],
+  snooze: ["snooze", "done", "undone"],
+  trash: ["trash", "untrash"],
+  untrash: ["trash", "untrash"],
+  label: ["label", "unlabel"],
+  unlabel: ["label", "unlabel"],
 }
 
 function inverseActions(now: Thread, prev: Thread): Action[] {

@@ -326,3 +326,15 @@ test("contacts are built from ingested mail and ranked by frequency", async () =
   const hits = inbox.store.searchContacts(first.email.slice(0, 4))
   expect(hits.some((c) => c.email === first.email.toLowerCase())).toBe(true)
 })
+
+test("undoing a star does not revert a later read", async () => {
+  const { inbox } = await setup()
+  const thread = inbox.list("important").threads.find((t) => t.unread)!
+  const { undoId } = inbox.act({ type: "star", threadIds: [thread.id] })
+  inbox.act({ type: "read", threadIds: [thread.id] })
+  inbox.revert(undoId)
+  const reverted = inbox.thread(thread.id)!
+  expect(reverted.starred).toBe(false)
+  expect(reverted.unread).toBe(false)
+  expect(inbox.thread(thread.id)!.messages.every((m) => !m.unread)).toBe(true)
+})
