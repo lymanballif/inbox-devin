@@ -7,7 +7,7 @@ mod api;
 
 use api::{Draft, Thread, ThreadDetail};
 use rune::tok::{self, radius, type_, TextStyle};
-use rune::{App, AppSpec, Cx, El, GrowthSpec, Key, KeyEvent, Latest, ScrollSpec, TextEdit, Tx, col, el, icon, row, text, text_input};
+use rune::{App, AppSpec, Cx, El, GrowthSpec, Key, KeyEvent, Latest, ScrollSpec, TextEdit, Titlebar, Tx, col, el, icon, row, text, text_input};
 
 // Completed undo operations, pushed by detached undo workers and drained in poll.
 // A queue rather than a Latest lane: every `z` press must fire its own undo, and
@@ -54,6 +54,7 @@ struct State {
     open: Option<ThreadDetail>,
     offline: bool,
     version: u64,
+    time_signature: Vec<(u8, u32)>,
     latest: Latest<Answer>,
     pending_detail: Option<String>,
     replying: bool,
@@ -90,6 +91,7 @@ impl Default for State {
             open: None,
             offline: false,
             version: 0,
+            time_signature: Vec::new(),
             latest: Latest::default(),
             pending_detail: None,
             replying: false,
@@ -282,7 +284,7 @@ fn send_compose(s: &mut State) {
 
 fn compose_view(s: &State, t: tok::Theme, inset: f32) -> El {
     col().w_full().h_full().fill(t.bg)
-        .child(row().w_full().h(48.0).pl(12.0 + inset).pr(12.0).center_y().fill(t.card)
+        .child(row().w_full().h(48.0).pl(12.0 + inset).pr(12.0).center_y().fill(t.card).window_drag()
             .child(text("New message").font(type_::TITLE).color(t.text)))
         .child(col().w_full().padding(18.0).gap(12.0)
             .child(field("To", &s.to, "compose-to", 1.0, t))
@@ -303,10 +305,27 @@ fn names(t: &Thread) -> String {
     if names.len() > 2 { format!("{}, …", names[0]) } else { names.join(", ") }
 }
 
+fn now_ms() -> f64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as f64).unwrap_or(0.0)
+}
+
 fn ago(date: f64) -> String {
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as f64).unwrap_or(0.0);
-    let mins = (now - date) / 60_000.0;
+    let mins = (now_ms() - date) / 60_000.0;
     if mins < 60.0 { format!("{}m", mins.max(1.0) as u32) } else if mins < 1440.0 { format!("{}h", (mins / 60.0) as u32) } else { format!("{}d", (mins / 1440.0) as u32) }
+}
+
+fn ago_bucket(date: f64, now: f64) -> (u8, u32) {
+    let mins = (now - date) / 60_000.0;
+    if mins < 60.0 { (0, mins.max(1.0) as u32) } else if mins < 1440.0 { (1, (mins / 60.0) as u32) } else { (2, (mins / 1440.0) as u32) }
+}
+
+fn time_signature(s: &State) -> Vec<(u8, u32)> {
+    let now = now_ms();
+    let mut buckets: Vec<_> = s.threads.iter().map(|t| ago_bucket(t.last_date, now)).collect();
+    if let Some(detail) = &s.open {
+        buckets.extend(detail.messages.iter().map(|m| ago_bucket(m.date, now)));
+    }
+    buckets
 }
 
 fn row_el(thread: &Thread, selected: bool, idx: usize, t: tok::Theme, dark: bool) -> El {
@@ -404,7 +423,7 @@ fn list_view(s: &State, t: tok::Theme, inset: f32, dark: bool) -> El {
         String::new()
     };
     let drafts_label = format!("Drafts{drafts_count}");
-    let header = row().w_full().h(48.0).pl(12.0 + inset).pr(12.0).gap(4.0).center_y().fill(t.card)
+    let header = row().w_full().h(48.0).pl(12.0 + inset).pr(12.0).gap(4.0).center_y().fill(t.card).window_drag()
         .child(tab(important_label, Split::Important))
         .child(tab(other_label, Split::Other))
         .child(tab(drafts_label, Split::Drafts))
@@ -513,7 +532,7 @@ fn detail_view(s: &State, t: tok::Theme, inset: f32, dark: bool) -> El {
         .padding(8.0)
         .on_press(|s: &mut State| { s.open = None; s.replying = false; s.reply.clear() });
     let page = col().w_full().h_full().fill(t.bg)
-        .child(row().w_full().h(48.0).pl(8.0 + inset).pr(8.0).center_y().fill(t.card).child(back))
+        .child(row().w_full().h(48.0).pl(8.0 + inset).pr(8.0).center_y().fill(t.card).window_drag().child(back))
         .child(text(detail.subject.clone()).font(type_::TITLE).color(t.text).padding(18.0))
         .child(messages.scroll(ScrollSpec::stick_bottom()).shrink().min_h(0.0).grow(1.0));
     let page = if s.replying {
@@ -599,7 +618,7 @@ fn ask_view(s: &State, t: tok::Theme, inset: f32, dark: bool) -> El {
         body = body.child(text("Answers use your mailbox as context. Try: what needs a reply first?").font(type_::LABEL).color(t.text_secondary).w_full().wrap());
     }
     col().w_full().h_full().fill(t.bg)
-        .child(row().w_full().h(48.0).pl(12.0 + inset).pr(12.0).center_y().fill(t.card)
+        .child(row().w_full().h(48.0).pl(12.0 + inset).pr(12.0).center_y().fill(t.card).window_drag()
             .child(text("Ask AI").font(type_::TITLE).color(t.text))
             .child(text(thread_note).font(type_::LABEL).color(tok::accent(0, dark))))
         .child(body)
@@ -713,7 +732,7 @@ fn snooze_view(s: &State, t: tok::Theme, inset: f32) -> El {
         );
     }
     col().w_full().h_full().fill(t.bg)
-        .child(row().w_full().h(48.0).pl(12.0 + inset).pr(12.0).center_y().fill(t.card)
+        .child(row().w_full().h(48.0).pl(12.0 + inset).pr(12.0).center_y().fill(t.card).window_drag()
             .child(text("Remind me").font(type_::TITLE).color(t.text)))
         .child(options)
         .child(el().grow(1.0))
@@ -739,7 +758,7 @@ fn draft_view(s: &State, t: tok::Theme, inset: f32, dark: bool) -> El {
     }
     let body = text(draft.body.clone()).font(type_::BODY).color(t.text).w_full().wrap();
     col().w_full().h_full().fill(t.bg)
-        .child(row().w_full().h(48.0).pl(8.0 + inset).pr(8.0).center_y().fill(t.card)
+        .child(row().w_full().h(48.0).pl(8.0 + inset).pr(8.0).center_y().fill(t.card).window_drag()
             .child(back)
             .child(text("  Draft — review before sending").font(type_::LABEL).color(t.text_secondary)))
         .child(col().w_full().padding(18.0).gap(12.0).scroll(ScrollSpec::default()).shrink().min_h(0.0).grow(1.0)
@@ -928,62 +947,96 @@ fn main() {
     });
     spec.poll = Some(|s: &mut State, _, _tx: &mut Tx| {
         let mut changed = false;
-        let q0 = s.query.text.clone();
-        let v0 = s.version;
-        let had_open = s.open.is_some();
         if let Some(answer) = s.latest.take() {
-                    match answer {
+            match answer {
                 Answer::List(split, Ok((threads, counts))) => {
-                    s.loaded = true;
-                    s.counts = counts;
-                    if split == s.split {
-                        let same = threads.len() == s.threads.len()
-                            && threads.iter().zip(s.threads.iter()).all(|(a, b)| {
-                                a.id == b.id && a.unread == b.unread && a.starred == b.starred && a.message_count == b.message_count
-                            });
-                        if same {
-                            s.offline = false;
-                        } else {
-                        s.threads = threads;
-                        s.cursor = s.cursor.min(s.threads.len().saturating_sub(1));
+                    if s.offline {
                         s.offline = false;
-                        s.version += 1;
+                        changed = true;
+                    }
+                    if !s.loaded {
+                        s.loaded = true;
+                        changed = true;
+                    }
+                    if s.counts != counts {
+                        s.counts = counts;
+                        changed = true;
+                    }
+                    if split == s.split {
+                        let cursor = s.cursor.min(threads.len().saturating_sub(1));
+                        let rows_changed = s.threads != threads;
+                        let cursor_changed = s.cursor != cursor;
+                        if rows_changed || cursor_changed {
+                            s.threads = threads;
+                            s.cursor = cursor;
+                            s.version += 1;
+                            changed = true;
                         }
                     }
                 }
                 Answer::DraftList(Ok(drafts)) => {
+                    if s.offline {
+                        s.offline = false;
+                        changed = true;
+                    }
                     if s.split == Split::Drafts {
-                        s.drafts = drafts;
-                        s.threads = s.drafts.iter().map(draft_row).collect();
-                        s.cursor = s.cursor.min(s.threads.len().saturating_sub(1));
-                        s.offline = false;
-                        s.loaded = true;
-                        s.version += 1;
+                        let rows_changed = s.drafts != drafts || s.threads.len() != drafts.len();
+                        let cursor = s.cursor.min(drafts.len().saturating_sub(1));
+                        let cursor_changed = s.cursor != cursor;
+                        let loaded_changed = !s.loaded;
+                        if rows_changed {
+                            s.drafts = drafts;
+                            s.threads = s.drafts.iter().map(draft_row).collect();
+                        }
+                        if cursor_changed {
+                            s.cursor = cursor;
+                        }
+                        if loaded_changed {
+                            s.loaded = true;
+                        }
+                        if rows_changed || cursor_changed {
+                            s.version += 1;
+                        }
+                        changed |= rows_changed || cursor_changed || loaded_changed;
                     }
                 }
-                Answer::DraftList(Err(_)) => s.offline = true,
+                Answer::DraftList(Err(_)) | Answer::Search(Err(_)) | Answer::List(_, Err(_)) => {
+                    if !s.offline {
+                        s.offline = true;
+                        changed = true;
+                    }
+                }
                 Answer::Search(Ok(threads)) => {
-                    if s.searching {
-                        s.threads = threads;
-                        s.cursor = s.cursor.min(s.threads.len().saturating_sub(1));
+                    if s.offline {
                         s.offline = false;
-                        s.version += 1;
+                        changed = true;
+                    }
+                    if s.searching {
+                        let cursor = s.cursor.min(threads.len().saturating_sub(1));
+                        let rows_changed = s.threads != threads;
+                        let cursor_changed = s.cursor != cursor;
+                        if rows_changed || cursor_changed {
+                            s.threads = threads;
+                            s.cursor = cursor;
+                            s.version += 1;
+                            changed = true;
+                        }
                     }
                 }
-                Answer::Search(Err(_)) => s.offline = true,
-                Answer::List(_, Err(_)) => s.offline = true,
                 Answer::Detail(Ok(detail)) => {
                     if s.pending_detail.as_deref() == Some(detail.id.as_str()) {
                         s.open = Some(detail);
                         s.pending_detail = None;
+                        changed = true;
                     }
                 }
-                Answer::Detail(Err(_)) => s.pending_detail = None,
+                Answer::Detail(Err(_)) => {
+                    s.pending_detail = None;
+                }
                 Answer::Acted(_) => {}
             }
             // Continuous sync: fire the next list poll after every answer.
             refresh_list(s);
-            changed = s.version != v0 || s.open.is_some() != had_open;
         }
         if s.searching && s.query.text.trim() != s.last_query {
             s.last_query = s.query.text.trim().to_string();
@@ -1000,7 +1053,6 @@ fn main() {
                 s.pending_detail = Some(id.clone());
                 s.latest.request(Fetch::Detail(id), fetch);
             }
-            changed = true;
         }
         if let Some(result) = s.ask_lane.take() {
             s.ask_busy = false;
@@ -1049,9 +1101,14 @@ fn main() {
             }
             changed = true;
         }
+        let signature = time_signature(s);
+        if s.time_signature != signature {
+            s.time_signature = signature;
+            changed = true;
+        }
         changed
     });
-    let app = App::new(spec);
+    let app = App::new(spec).titlebar(Titlebar::new(48.0));
     let handle = app.handle();
     app.on_ready(move |_| handle.update(|s, _tx| refresh_list(s))).run();
 }

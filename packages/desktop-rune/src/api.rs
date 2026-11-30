@@ -2,13 +2,13 @@
 
 use serde::Deserialize;
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct Address {
     pub name: String,
     pub email: String,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct Thread {
     pub id: String,
     pub subject: String,
@@ -198,7 +198,7 @@ pub fn undo() -> Result<(), String> {
     Ok(())
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct Draft {
     pub id: String,
     #[serde(rename = "threadId")]
