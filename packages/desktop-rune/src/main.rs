@@ -149,7 +149,11 @@ fn draft_row(d: &Draft) -> Thread {
         snippet: d.reason.clone().map(|r| format!("{r} · {}", d.body)).unwrap_or_else(|| d.body.clone()),
         participants: d.to.iter().chain(d.cc.iter()).cloned().collect(),
         message_count: 1,
-        last_date: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|t| t.as_millis() as f64).unwrap_or(0.0),
+        last_date: if d.created_at > 0.0 {
+            d.created_at
+        } else {
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|t| t.as_millis() as f64).unwrap_or(0.0)
+        },
         unread: false,
         starred: false,
         has_attachment: false,
@@ -980,13 +984,17 @@ fn main() {
                         changed = true;
                     }
                     if s.split == Split::Drafts {
-                        let rows_changed = s.drafts != drafts || s.threads.len() != drafts.len();
+                        // Compare against freshly derived rows, not lengths: search results
+                        // can occupy s.threads with a coincidentally equal count, and a
+                        // length-only check would keep showing them as phantom drafts.
+                        let rows: Vec<Thread> = drafts.iter().map(draft_row).collect();
+                        let rows_changed = s.threads != rows;
                         let cursor = s.cursor.min(drafts.len().saturating_sub(1));
                         let cursor_changed = s.cursor != cursor;
                         let loaded_changed = !s.loaded;
                         if rows_changed {
                             s.drafts = drafts;
-                            s.threads = s.drafts.iter().map(draft_row).collect();
+                            s.threads = rows;
                         }
                         if cursor_changed {
                             s.cursor = cursor;

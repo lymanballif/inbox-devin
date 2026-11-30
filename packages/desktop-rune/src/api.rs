@@ -212,6 +212,8 @@ pub struct Draft {
     pub in_reply_to: Option<String>,
     #[serde(rename = "accountId", default)]
     pub account_id: Option<String>,
+    #[serde(rename = "createdAt", default)]
+    pub created_at: f64,
     #[serde(default)]
     pub reason: Option<String>,
 }
