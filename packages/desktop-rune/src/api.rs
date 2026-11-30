@@ -43,6 +43,8 @@ pub struct Message {
     pub from: Address,
     #[serde(default)]
     pub to: Vec<Address>,
+    #[serde(default)]
+    pub cc: Vec<Address>,
     pub subject: String,
     pub body: String,
     #[serde(rename = "bodyHtml", default)]
@@ -141,6 +143,8 @@ pub struct Draft {
     #[serde(rename = "threadId")]
     pub thread_id: Option<String>,
     pub to: Vec<Address>,
+    #[serde(default)]
+    pub cc: Vec<Address>,
     pub subject: String,
     pub body: String,
     #[serde(default)]
@@ -183,11 +187,29 @@ pub fn send_reply(thread_id: String, to: Vec<Address>, subject: String, body: St
         "to": to.iter().map(|a| serde_json::json!({"name": a.name, "email": a.email})).collect::<Vec<_>>(),
         "subject": subject,
         "body": body,
-        "threadId": thread_id,
+        "threadId": if thread_id.is_empty() { serde_json::Value::Null } else { serde_json::json!(thread_id) },
     });
     agent().post(&format!("{}/api/send", base()))
         .set("origin", &base())
         .send_string(&payload.to_string())
         .map_err(|e| e.to_string())?;
     Ok(())
+}
+
+#[derive(Deserialize)]
+struct StatusResponse {
+    account: Address,
+}
+
+/// The mailbox owner's address, cached: replies must never target it.
+pub fn self_email() -> String {
+    use std::sync::OnceLock;
+    static SELF: OnceLock<String> = OnceLock::new();
+    SELF.get_or_init(|| {
+        let body = agent().get(&format!("{}/api/status", base())).call()
+            .ok()
+            .and_then(|r| r.into_string().ok())
+            .unwrap_or_default();
+        serde_json::from_str::<StatusResponse>(&body).map(|s| s.account.email).unwrap_or_default()
+    }).clone()
 }

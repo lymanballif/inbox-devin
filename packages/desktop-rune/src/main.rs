@@ -24,6 +24,11 @@ enum Fetch {
     DraftDiscard(String),
 }
 
+enum SendResult {
+    Reply(Result<(), String>, String),
+    Compose(Result<(), String>, String, String, String),
+}
+
 enum Answer {
     List(Split, Result<Vec<Thread>, String>),
     Detail(Result<ThreadDetail, String>),
@@ -43,6 +48,11 @@ struct State {
     replying: bool,
     reply: TextEdit,
     last_discard: Option<std::time::Instant>,
+    send_lane: Latest<SendResult>,
+    composing: bool,
+    to: TextEdit,
+    subject: TextEdit,
+    body: TextEdit,
 }
 
 impl Default for State {
@@ -60,6 +70,11 @@ impl Default for State {
             replying: false,
             reply: TextEdit::new(""),
             last_discard: None,
+            send_lane: Latest::default(),
+            composing: false,
+            to: TextEdit::new(""),
+            subject: TextEdit::new(""),
+            body: TextEdit::new(""),
         };
         state.latest.request(Fetch::List(Split::Important), fetch);
         state
@@ -90,7 +105,7 @@ fn draft_row(d: &Draft) -> Thread {
         id: d.id.clone(),
         subject: d.subject.clone(),
         snippet: d.reason.clone().map(|r| format!("{r} · {}", d.body)).unwrap_or_else(|| d.body.clone()),
-        participants: d.to.clone(),
+        participants: d.to.iter().chain(d.cc.iter()).cloned().collect(),
         message_count: 1,
         last_date: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|t| t.as_millis() as f64).unwrap_or(0.0),
         unread: false,
@@ -110,6 +125,10 @@ fn refresh_list(s: &State) {
 }
 
 fn open_thread(s: &mut State, id: String) {
+    if s.pending_detail.as_deref() != Some(id.as_str()) && s.open.as_ref().map(|d| d.id.as_str()) != Some(id.as_str()) {
+        s.replying = false;
+        s.reply.clear();
+    }
     s.pending_detail = Some(id.clone());
     s.latest.request(Fetch::Detail(id.clone()), fetch);
     if s.threads.iter().any(|t| t.id == id && t.unread) {
@@ -147,7 +166,68 @@ fn act(s: &mut State, action: &'static str) {
 fn view(s: &State, cx: &mut Cx<State>) -> El {
     let t = tok::theme(cx.system_dark());
     let inset = cx.chrome_insets().leading;
-    if s.open.is_some() { detail_view(s, t, inset) } else { list_view(s, t, inset) }
+    if s.composing { compose_view(s, t, inset) } else if s.open.is_some() { detail_view(s, t, inset) } else { list_view(s, t, inset) }
+}
+
+fn field(label: &'static str, edit: &TextEdit, key: &'static str, lines: f32, t: tok::Theme) -> El {
+    col().w_full().gap(4.0)
+        .child(text(label).font(type_::LABEL).color(t.text_secondary))
+        .child(text_input(edit, type_::BODY).key(key).label(label).w_full().min_h(20.0 * lines).color(t.text).fill(t.control_off).radius(radius::SM).padding(8.0)
+            .on_edit(move |s: &mut State| match key {
+                "compose-to" => &mut s.to,
+                "compose-subject" => &mut s.subject,
+                _ => &mut s.body,
+            })
+            .on_input_key(|s: &mut State, ev: &KeyEvent, tx: &mut Tx| compose_key(s, ev, tx)))
+}
+
+fn compose_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if ev.mods.cmd && ev.key == Key::Enter {
+        send_compose(s);
+        return true;
+    }
+    if ev.key == Key::Escape {
+        s.composing = false;
+        return true;
+    }
+    if ev.key == Key::Tab {
+        let order = ["compose-to", "compose-subject", "compose-body"];
+        let cur = tx.focused().unwrap_or("compose-to");
+        let idx = order.iter().position(|k| *k == cur).unwrap_or(0);
+        let next = if ev.mods.shift { (idx + 2) % 3 } else { (idx + 1) % 3 };
+        tx.focus(order[next], false);
+        return true;
+    }
+    false
+}
+
+fn send_compose(s: &mut State) {
+    let to_text = s.to.text.trim().to_string();
+    let body = s.body.text.trim().to_string();
+    if to_text.is_empty() || body.is_empty() { return }
+    let to = to_text.split(',').map(|e| api::Address { name: String::new(), email: e.trim().to_string() })
+        .filter(|a| !a.email.is_empty()).collect::<Vec<_>>();
+    if to.is_empty() { return }
+    let subject = s.subject.text.trim().to_string();
+    let (t0, s0, b0) = (
+        to.iter().map(|a| a.email.clone()).collect::<Vec<_>>().join(", "),
+        subject.clone(),
+        body.clone(),
+    );
+    s.send_lane.request((), move |_| SendResult::Compose(api::send_reply(String::new(), to, subject, body), t0, s0, b0));
+}
+
+fn compose_view(s: &State, t: tok::Theme, inset: f32) -> El {
+    col().w_full().h_full().fill(t.bg)
+        .child(row().w_full().h(48.0).pl(12.0 + inset).pr(12.0).center_y().fill(t.card)
+            .child(text("New message").font(type_::TITLE).color(t.text)))
+        .child(col().w_full().padding(18.0).gap(12.0)
+            .child(field("To", &s.to, "compose-to", 1.0, t))
+            .child(field("Subject", &s.subject, "compose-subject", 1.0, t))
+            .child(field("Body", &s.body, "compose-body", 6.0, t)))
+        .child(el().grow(1.0))
+        .child(row().w_full().h(28.0).px(14.0).center_y()
+            .child(text("Tab next field · ⌘Enter send · Esc cancel").font(type_::LABEL).color(t.text_secondary)))
 }
 
 fn names(t: &Thread) -> String {
@@ -273,7 +353,7 @@ fn detail_view(s: &State, t: tok::Theme, inset: f32) -> El {
     }
     let back = text("← back").font(type_::LABEL).color(tok::accent(0, true))
         .padding(8.0)
-        .on_press(|s: &mut State| s.open = None);
+        .on_press(|s: &mut State| { s.open = None; s.replying = false; s.reply.clear() });
     let page = col().w_full().h_full().fill(t.bg)
         .child(row().w_full().h(48.0).pl(8.0 + inset).pr(8.0).center_y().fill(t.card).child(back))
         .child(text(detail.subject.clone()).font(type_::TITLE).color(t.text).padding(18.0))
@@ -308,17 +388,29 @@ fn send_reply(s: &mut State) {
     let Some(detail) = &s.open else { return };
     let body = s.reply.text.trim().to_string();
     if body.is_empty() { return }
-    // Reply to the most recent message's sender who isn't us: the last message's from.
-    let Some(last) = detail.messages.last() else { return };
-    let to = vec![api::Address { name: last.from.name.clone(), email: last.from.email.clone() }];
+    // Reply to the most recent sender who isn't us; if we wrote last, walk back
+    // to the last incoming sender so follow-ups reach the other party.
+    let self_email = api::self_email();
+    let target = detail.messages.iter().rev()
+        .find(|m| !m.from.email.eq_ignore_ascii_case(&self_email))
+        .or(detail.messages.last());
+    let Some(target) = target else { return };
+    let to = vec![api::Address { name: target.from.name.clone(), email: target.from.email.clone() }];
     let subject = if detail.subject.starts_with("Re:") { detail.subject.clone() } else { format!("Re: {}", detail.subject) };
     let thread_id = detail.id.clone();
-    std::thread::spawn(move || { let _ = api::send_reply(thread_id, to, subject, body); });
-    s.reply.clear();
-    s.replying = false;
+    let body_copy = body.clone();
+    s.send_lane.request((), move |_| SendResult::Reply(api::send_reply(thread_id, to, subject, body), body_copy));
+    // Composer stays open with its text until the lane confirms the send.
 }
 
 fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.composing {
+        if ev.key == Key::Escape {
+            s.composing = false;
+            return true;
+        }
+        return false;
+    }
     if s.replying {
         let cmd_enter = ev.mods.cmd && ev.key == Key::Enter;
         if cmd_enter {
@@ -337,6 +429,8 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Escape => {
             if s.open.is_some() {
                 s.open = None;
+                s.replying = false;
+                s.reply.clear();
             }
         }
         Key::Enter => {
@@ -360,6 +454,10 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Text(ch) if ch == "k" || (ch == "p" && s.open.is_none()) => {
             s.cursor = s.cursor.saturating_sub(1);
             if let Some(id) = current_id(s) { tx.scroll_into_view(format!("row-{id}")) }
+        }
+        Key::Text(ch) if ch == "c" => {
+            s.composing = true;
+            tx.focus("compose-to", false);
         }
         Key::Text(ch) if ch == "r" && s.open.is_some() => {
             s.replying = true;
@@ -418,7 +516,10 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
 fn main() {
     let mut spec = AppSpec::new("Inbox", (880.0, 620.0), State::default, view);
     spec.on_key = Some(on_key);
-    spec.setup = Some(|s: &mut State, waker| s.latest.set_waker(waker));
+    spec.setup = Some(|s: &mut State, waker| {
+        s.latest.set_waker(waker.clone());
+        s.send_lane.set_waker(waker);
+    });
     spec.poll = Some(|s: &mut State, _, _tx: &mut Tx| {
         let mut changed = false;
         let v0 = s.version;
@@ -454,6 +555,26 @@ fn main() {
             // Continuous sync: fire the next list poll after every answer.
             refresh_list(s);
             changed = s.version != v0 || s.open.is_some() != had_open;
+        }
+        if let Some(result) = s.send_lane.take() {
+            match result {
+                SendResult::Reply(Ok(()), _) => {
+                    s.reply.clear();
+                    s.replying = false;
+                }
+                SendResult::Reply(Err(_), _) => {
+                    // Text stays in the open composer so nothing is lost.
+                    s.offline = true;
+                }
+                SendResult::Compose(Ok(()), _, _, _) => {
+                    s.to.clear();
+                    s.subject.clear();
+                    s.body.clear();
+                    s.composing = false;
+                }
+                SendResult::Compose(Err(_), _, _, _) => s.offline = true,
+            }
+            changed = true;
         }
         changed
     });
