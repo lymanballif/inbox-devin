@@ -131,22 +131,39 @@ pub fn fetch_detail(id: &str) -> Result<ThreadDetail, String> {
 // is the handoff point — undo semantics are global, not per-view.
 static UNDO_STACK: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
-pub fn act(action: &str, thread_ids: &[String]) -> Result<(), String> {
+fn post_action(action: &str, thread_ids: &[String]) -> Result<Option<String>, String> {
     let resp = agent().post(&format!("{}/api/actions", base()))
         .send_json(serde_json::json!({ "type": action, "threadIds": thread_ids }))
         .map_err(|e| format!("{e}"))?;
-    if let Ok(body) = resp.into_string() {
-        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&body) {
-            if let Some(id) = v.get("undoId").and_then(|u| u.as_str()) {
-                UNDO_STACK.lock().map(|mut s| s.push(id.to_string())).ok();
-            }
-        }
+    let body = resp.into_string().map_err(|e| format!("{e}"))?;
+    let v = serde_json::from_str::<serde_json::Value>(&body).map_err(|e| format!("bad json: {e}"))?;
+    Ok(v.get("undoId").and_then(|u| u.as_str()).map(str::to_string))
+}
+
+/// A user-initiated action: its undo token joins the stack `z` reverts.
+pub fn act(action: &str, thread_ids: &[String]) -> Result<(), String> {
+    if let Some(id) = post_action(action, thread_ids)? {
+        if let Ok(mut s) = UNDO_STACK.lock() { s.push(id); }
     }
     Ok(())
 }
 
+/// An automatic side effect (mark-read on open): its token never joins the stack,
+/// or `z` would revert the read instead of the user's last deliberate action.
+pub fn act_silent(action: &str, thread_ids: &[String]) -> Result<(), String> {
+    post_action(action, thread_ids)?;
+    Ok(())
+}
+
 pub fn undo() -> Result<(), String> {
-    let id = UNDO_STACK.lock().ok().and_then(|mut s| s.pop());
+    // The action being undone may still be in flight: its token only lands when the
+    // response does. Wait briefly rather than reverting an older action instead.
+    let mut id = None;
+    for _ in 0..20 {
+        id = UNDO_STACK.lock().ok().and_then(|mut s| s.pop());
+        if id.is_some() { break }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
     let Some(id) = id else { return Ok(()) };
     agent().post(&format!("{}/api/undo", base()))
         .send_json(serde_json::json!({ "undoId": id }))
