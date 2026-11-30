@@ -31,7 +31,6 @@ enum Fetch {
     Act(&'static str, Vec<String>),
     DraftApprove(String),
     DraftDiscard(String),
-    Ask(String, Option<String>),
 }
 
 enum SendResult {
@@ -42,7 +41,6 @@ enum SendResult {
 enum Answer {
     List(Split, Result<(Vec<Thread>, std::collections::HashMap<String, u32>), String>),
     DraftList(Result<Vec<Draft>, String>),
-    Asked(Result<String, String>),
     Search(Result<Vec<Thread>, String>),
     Detail(Result<ThreadDetail, String>),
     Acted(Result<(), String>),
@@ -62,6 +60,7 @@ struct State {
     reply: TextEdit,
     last_discard: Option<std::time::Instant>,
     send_lane: Latest<SendResult>,
+    ask_lane: Latest<Result<String, String>>,
     sending: bool,
     searching: bool,
     loaded: bool,
@@ -97,6 +96,7 @@ impl Default for State {
             reply: TextEdit::new(""),
             last_discard: None,
             send_lane: Latest::default(),
+            ask_lane: Latest::default(),
             sending: false,
             searching: false,
             loaded: false,
@@ -135,7 +135,6 @@ fn fetch(what: Fetch) -> Answer {
         Fetch::Act(action, ids) => Answer::Acted(api::act(action, &ids)),
         Fetch::DraftApprove(id) => Answer::Acted(api::approve_draft(&id)),
         Fetch::DraftDiscard(id) => Answer::Acted(api::discard_draft(&id)),
-        Fetch::Ask(prompt, thread_id) => Answer::Asked(api::ask(&prompt, thread_id.as_deref())),
     }
 }
 
@@ -571,7 +570,7 @@ fn submit_ask(s: &mut State) {
     s.ask_busy = true;
     s.ask_answer = String::new();
     let thread_id = s.open.as_ref().map(|d| d.id.clone());
-    s.latest.request(Fetch::Ask(prompt, thread_id), fetch);
+    s.ask_lane.request((), move |_| api::ask(&prompt, thread_id.as_deref()));
 }
 
 fn ask_key(s: &mut State, ev: &KeyEvent, _tx: &mut Tx) -> bool {
@@ -981,13 +980,6 @@ fn main() {
                 }
                 Answer::Detail(Err(_)) => s.pending_detail = None,
                 Answer::Acted(_) => {}
-                Answer::Asked(result) => {
-                    s.ask_busy = false;
-                    match result {
-                        Ok(answer) => s.ask_answer = answer,
-                        Err(err) => s.ask_answer = format!("Ask failed: {err}"),
-                    }
-                }
             }
             // Continuous sync: fire the next list poll after every answer.
             refresh_list(s);
@@ -1008,6 +1000,15 @@ fn main() {
                 s.pending_detail = Some(id.clone());
                 s.latest.request(Fetch::Detail(id), fetch);
             }
+            changed = true;
+        }
+        if let Some(result) = s.ask_lane.take() {
+            s.ask_busy = false;
+            match result {
+                Ok(answer) => s.ask_answer = answer,
+                Err(err) => s.ask_answer = format!("Ask failed: {err}"),
+            }
+            s.version += 1;
             changed = true;
         }
         if let Some(result) = s.send_lane.take() {
