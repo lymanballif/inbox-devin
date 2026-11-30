@@ -125,16 +125,31 @@ pub fn fetch_detail(id: &str) -> Result<ThreadDetail, String> {
     serde_json::from_str(&body).map_err(|e| format!("bad json: {e}"))
 }
 
+// LIFO stack of undo tokens harvested from action responses. The server's undo
+// endpoint needs the token a mutation returned, and mutations fire on detached
+// threads (never Latest, which drops queued work), so a plain process-wide stack
+// is the handoff point — undo semantics are global, not per-view.
+static UNDO_STACK: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
 pub fn act(action: &str, thread_ids: &[String]) -> Result<(), String> {
-    agent().post(&format!("{}/api/actions", base()))
+    let resp = agent().post(&format!("{}/api/actions", base()))
         .send_json(serde_json::json!({ "type": action, "threadIds": thread_ids }))
         .map_err(|e| format!("{e}"))?;
+    if let Ok(body) = resp.into_string() {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&body) {
+            if let Some(id) = v.get("undoId").and_then(|u| u.as_str()) {
+                UNDO_STACK.lock().map(|mut s| s.push(id.to_string())).ok();
+            }
+        }
+    }
     Ok(())
 }
 
 pub fn undo() -> Result<(), String> {
+    let id = UNDO_STACK.lock().ok().and_then(|mut s| s.pop());
+    let Some(id) = id else { return Ok(()) };
     agent().post(&format!("{}/api/undo", base()))
-        .send_json(serde_json::json!({}))
+        .send_json(serde_json::json!({ "undoId": id }))
         .map_err(|e| format!("{e}"))?;
     Ok(())
 }
