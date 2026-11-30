@@ -32,6 +32,7 @@ enum SendResult {
 
 enum Answer {
     List(Split, Result<Vec<Thread>, String>),
+    Search(Result<Vec<Thread>, String>),
     Detail(Result<ThreadDetail, String>),
     Acted(Result<(), String>),
 }
@@ -50,6 +51,7 @@ struct State {
     reply: TextEdit,
     last_discard: Option<std::time::Instant>,
     send_lane: Latest<SendResult>,
+    sending: bool,
     searching: bool,
     query: TextEdit,
     last_query: String,
@@ -75,6 +77,7 @@ impl Default for State {
             reply: TextEdit::new(""),
             last_discard: None,
             send_lane: Latest::default(),
+            sending: false,
             searching: false,
             query: TextEdit::new(""),
             last_query: String::new(),
@@ -98,7 +101,7 @@ fn fetch(what: Fetch) -> Answer {
             Split::Other => api::fetch_threads("other"),
             Split::Drafts => api::fetch_drafts().map(|drafts| drafts.iter().map(draft_row).collect()),
         }),
-        Fetch::Search(q) => Answer::List(Split::Important, api::search_threads(&q)),
+        Fetch::Search(q) => Answer::Search(api::search_threads(&q)),
         Fetch::Detail(id) => Answer::Detail(api::fetch_detail(&id)),
         Fetch::Act(action, ids) => Answer::Acted(api::act(action, &ids)),
         Fetch::DraftApprove(id) => Answer::Acted(api::approve_draft(&id)),
@@ -154,7 +157,8 @@ fn current_id(s: &State) -> Option<String> {
 }
 
 fn act(s: &mut State, action: &'static str) {
-    let Some(id) = current_id(s) else { return };
+    let id = s.open.as_ref().map(|d| d.id.clone()).or_else(|| current_id(s));
+    let Some(id) = id else { return };
     // Optimistic: apply the visible effect now; the next poll corrects if the server disagrees.
     match action {
         "done" => {
@@ -221,6 +225,8 @@ fn send_compose(s: &mut State) {
         .filter(|a| !a.email.is_empty()).collect::<Vec<_>>();
     if to.is_empty() { return }
     let subject = s.subject.text.trim().to_string();
+    if s.sending { return }
+    s.sending = true;
     let (t0, s0, b0) = (
         to.iter().map(|a| a.email.clone()).collect::<Vec<_>>().join(", "),
         subject.clone(),
@@ -355,8 +361,16 @@ fn list_view(s: &State, t: tok::Theme, inset: f32) -> El {
                         return true;
                     }
                     if ev.key == Key::Tab { return true }
-                    // re-query on edit keys: the lane dedups to the latest input
-                    let _ = tx;
+                    if ev.key == Key::Down {
+                        if s.cursor + 1 < s.threads.len() { s.cursor += 1 }
+                        if let Some(id) = current_id(s) { tx.scroll_into_view(format!("row-{id}")) }
+                        return true;
+                    }
+                    if ev.key == Key::Up {
+                        s.cursor = s.cursor.saturating_sub(1);
+                        if let Some(id) = current_id(s) { tx.scroll_into_view(format!("row-{id}")) }
+                        return true;
+                    }
                     false
                 }),
         )
@@ -436,6 +450,8 @@ fn send_reply(s: &mut State) {
     let to = vec![api::Address { name: target.from.name.clone(), email: target.from.email.clone() }];
     let subject = if detail.subject.starts_with("Re:") { detail.subject.clone() } else { format!("Re: {}", detail.subject) };
     let thread_id = detail.id.clone();
+    if s.sending { return }
+    s.sending = true;
     let body_copy = body.clone();
     s.send_lane.request((), move |_| SendResult::Reply(api::send_reply(thread_id, to, subject, body), body_copy));
     // Composer stays open with its text until the lane confirms the send.
@@ -449,11 +465,7 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         return false;
     }
-    if s.searching {
-        // j/k still move while typing; everything else belongs to the search input.
-        if let Key::Text(ch) = &ev.key {
-            if ch == "j" || ch == "k" { return false }
-        }
+    if s.searching && s.open.is_none() {
         return false;
     }
     if s.replying {
@@ -500,7 +512,7 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             s.cursor = s.cursor.saturating_sub(1);
             if let Some(id) = current_id(s) { tx.scroll_into_view(format!("row-{id}")) }
         }
-        Key::Text(ch) if ch == "/" => {
+        Key::Text(ch) if ch == "/" && s.open.is_none() => {
             s.searching = true;
             tx.focus("search-box", false);
         }
@@ -592,6 +604,15 @@ fn main() {
                         }
                     }
                 }
+                Answer::Search(Ok(threads)) => {
+                    if s.searching {
+                        s.threads = threads;
+                        s.cursor = s.cursor.min(s.threads.len().saturating_sub(1));
+                        s.offline = false;
+                        s.version += 1;
+                    }
+                }
+                Answer::Search(Err(_)) => s.offline = true,
                 Answer::List(_, Err(_)) => s.offline = true,
                 Answer::Detail(Ok(detail)) => {
                     if s.pending_detail.as_deref() == Some(detail.id.as_str()) {
@@ -614,21 +635,33 @@ fn main() {
         }
         if let Some(result) = s.send_lane.take() {
             match result {
-                SendResult::Reply(Ok(()), _) => {
-                    s.reply.clear();
-                    s.replying = false;
+                SendResult::Reply(Ok(()), sent) => {
+                    s.sending = false;
+                    if s.reply.text.trim() == sent {
+                        s.reply.clear();
+                        s.replying = false;
+                    } else {
+                        // They kept typing after the snapshot went out: keep the newer words.
+                        s.replying = true;
+                    }
                 }
                 SendResult::Reply(Err(_), _) => {
-                    // Text stays in the open composer so nothing is lost.
+                    s.sending = false;
                     s.offline = true;
                 }
-                SendResult::Compose(Ok(()), _, _, _) => {
-                    s.to.clear();
-                    s.subject.clear();
-                    s.body.clear();
-                    s.composing = false;
+                SendResult::Compose(Ok(()), _, s0, b0) => {
+                    s.sending = false;
+                    if s.subject.text.trim() == s0 && s.body.text.trim() == b0 {
+                        s.to.clear();
+                        s.subject.clear();
+                        s.body.clear();
+                        s.composing = false;
+                    }
                 }
-                SendResult::Compose(Err(_), _, _, _) => s.offline = true,
+                SendResult::Compose(Err(_), _, _, _) => {
+                    s.sending = false;
+                    s.offline = true;
+                }
             }
             changed = true;
         }

@@ -226,5 +226,9 @@ pub fn search_threads(q: &str) -> Result<Vec<Thread>, String> {
 }
 
 fn urlencoding(s: &str) -> String {
-    s.chars().map(|c| if c.is_alphanumeric() || "-_.~".contains(c) { c.to_string() } else { format!("%{:02X}", c as u32) }).collect()
+    let mut out = String::new();
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { out.push(b as char) } else { out.push_str(&format!("%{b:02X}")) }
+    }
+    out
 }
