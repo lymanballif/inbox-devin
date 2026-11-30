@@ -321,12 +321,12 @@ fn row_el(thread: &Thread, selected: bool, idx: usize, t: tok::Theme, dark: bool
         .color(if thread.unread { t.text } else { t.text_secondary })
         .w(160.0)
         .truncate();
-    let subject = text(thread.subject.clone())
+    let subject = text(thread.subject.replace('\n', " "))
         .font(if thread.unread { TextStyle { weight: 700.0, ..type_::BODY } } else { type_::BODY })
         .color(t.text)
         .shrink()
         .truncate();
-    let snippet = text(format!("  {}", thread.snippet))
+    let snippet = text(format!("  {}", thread.snippet.replace('\n', " ")))
         .font(type_::BODY)
         .color(t.text_secondary)
         .grow(1.0)
