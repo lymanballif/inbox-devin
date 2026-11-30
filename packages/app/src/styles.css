@@ -34,6 +34,7 @@ kbd { font: 11px ui-monospace, monospace; padding: 1px 5px; border: 1px solid va
 .group { padding: 10px 20px 0; color: var(--faint); font-size: 11px; }
 .row { padding: 0 12px 0 8px; gap: 12px; cursor: default; border-radius: 6px; margin: 0 6px; }
 .row.cursor { background: var(--cursor); }
+.row.cursor::before { content: ""; position: absolute; left: 2px; top: 7px; bottom: 7px; width: 3px; border-radius: 1.5px; background: var(--accent); }
 .row.selected { background: #1d2340; }
 .row .dot { width: 6px; height: 6px; border-radius: 50%; flex: none; }
 .row.unread .dot { background: var(--accent); }

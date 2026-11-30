@@ -341,6 +341,11 @@ fn row_el(thread: &Thread, selected: bool, idx: usize, t: tok::Theme, dark: bool
         flags = flags.child(icon(&ATTACH, 12.0).color(t.text_secondary));
     }
     let right = text(ago(thread.last_date)).font(type_::LABEL).color(t.text_secondary);
+    let bar = if selected {
+        el().w(3.0).h(22.0).radius(1.5).fill(tok::accent(0, dark))
+    } else {
+        el().w(3.0)
+    };
     row()
         .key(format!("row-{id}"))
         .w_full()
@@ -355,8 +360,11 @@ fn row_el(thread: &Thread, selected: bool, idx: usize, t: tok::Theme, dark: bool
             if s.searching || s.split != Split::Drafts {
                 s.searching = false;
                 open_thread(s, id.clone());
+            } else {
+                s.viewing_draft = Some(id.clone());
             }
         })
+        .child(bar)
         .child(dot)
         .child(left)
         .child(subject)
