@@ -35,6 +35,8 @@ pub struct Thread {
 #[derive(Clone, Debug, Deserialize)]
 pub struct ThreadsResponse {
     pub threads: Vec<Thread>,
+    #[serde(default)]
+    pub counts: std::collections::HashMap<String, u32>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -106,14 +108,27 @@ pub fn base() -> String {
     }).clone()
 }
 
-pub fn fetch_threads(view: &str) -> Result<Vec<Thread>, String> {
+pub fn fetch_threads(view: &str) -> Result<(Vec<Thread>, std::collections::HashMap<String, u32>), String> {
     let body = agent().get(&format!("{}/api/threads?view={view}&limit=500", base()))
         .call()
         .map_err(|e| format!("{e}"))?
         .into_string()
         .map_err(|e| format!("{e}"))?;
     let parsed: ThreadsResponse = serde_json::from_str(&body).map_err(|e| format!("bad json: {e}"))?;
-    Ok(parsed.threads)
+    Ok((parsed.threads, parsed.counts))
+}
+
+pub fn ask(prompt: &str, thread_id: Option<&str>) -> Result<String, String> {
+    let mut payload = serde_json::json!({ "prompt": prompt });
+    if let Some(id) = thread_id { payload["threadId"] = serde_json::json!(id); }
+    let resp = agent().post(&format!("{}/api/agent/ask", base()))
+        .set("origin", &base())
+        .send_json(payload)
+        .map_err(|e| format!("{e}"))?;
+    let body = resp.into_string().map_err(|e| format!("{e}"))?;
+    let parsed: serde_json::Value = serde_json::from_str(&body).map_err(|e| format!("bad json: {e}"))?;
+    parsed.get("answer").and_then(|a| a.as_str()).map(|a| a.to_string())
+        .ok_or_else(|| "no answer in response".to_string())
 }
 
 pub fn fetch_detail(id: &str) -> Result<ThreadDetail, String> {

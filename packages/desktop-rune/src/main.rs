@@ -13,6 +13,7 @@ use rune::{App, AppSpec, Cx, El, GrowthSpec, Key, KeyEvent, Latest, ScrollSpec, 
 // A queue rather than a Latest lane: every `z` press must fire its own undo, and
 // Latest would drop a second press while the first is in flight.
 static UNDONE: std::sync::Mutex<Vec<()>> = std::sync::Mutex::new(Vec::new());
+static ASKED: std::sync::Mutex<Vec<Result<String, String>>> = std::sync::Mutex::new(Vec::new());
 
 static ATTACH: rune::Icon = rune::Icon { name: "attach", view: 24.0, body: r#"<path d="M16.5 6v11.5c0 2.21-1.79 4-4 4s-4-1.79-4-4V5c0-1.38 1.12-2.5 2.5-2.5s2.5 1.12 2.5 2.5v10.5c0 .55-.45 1-1 1s-1-.45-1-1V6H10v9.5c0 1.38 1.12 2.5 2.5 2.5s2.5-1.12 2.5-2.5V5c0-2.21-1.79-4-4-4S7 2.79 7 5v12.5c0 3.04 2.46 5.5 5.5 5.5s5.5-2.46 5.5-5.5V6h-1.5z" fill="currentColor"/>"# };
 static STAR: rune::Icon = rune::Icon { name: "star", view: 24.0, body: r#"<path d="M12 17.27L18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z" fill="currentColor"/>"# };
@@ -39,7 +40,7 @@ enum SendResult {
 }
 
 enum Answer {
-    List(Split, Result<Vec<Thread>, String>),
+    List(Split, Result<(Vec<Thread>, std::collections::HashMap<String, u32>), String>),
     DraftList(Result<Vec<Draft>, String>),
     Search(Result<Vec<Thread>, String>),
     Detail(Result<ThreadDetail, String>),
@@ -67,6 +68,11 @@ struct State {
     last_query: String,
     composing: bool,
     viewing_draft: Option<String>,
+    counts: std::collections::HashMap<String, u32>,
+    asking: bool,
+    ask_input: TextEdit,
+    ask_answer: String,
+    ask_busy: bool,
     editing_draft: Option<Draft>,
     snoozing: bool,
     to: TextEdit,
@@ -97,6 +103,11 @@ impl Default for State {
             last_query: String::new(),
             composing: false,
             viewing_draft: None,
+            counts: std::collections::HashMap::new(),
+            asking: false,
+            ask_input: TextEdit::new(""),
+            ask_answer: String::new(),
+            ask_busy: false,
             editing_draft: None,
             snoozing: false,
             to: TextEdit::new(""),
@@ -203,7 +214,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     let dark = cx.system_dark();
     let t = tok::theme(dark);
     let inset = cx.chrome_insets().leading;
-    if s.composing { compose_view(s, t, inset) } else if s.viewing_draft.is_some() { draft_view(s, t, inset, dark) } else if s.snoozing { snooze_view(s, t, inset) } else if s.open.is_some() { detail_view(s, t, inset, dark) } else { list_view(s, t, inset, dark) }
+    if s.composing { compose_view(s, t, inset) } else if s.asking { ask_view(s, t, inset, dark) } else if s.viewing_draft.is_some() { draft_view(s, t, inset, dark) } else if s.snoozing { snooze_view(s, t, inset) } else if s.open.is_some() { detail_view(s, t, inset, dark) } else { list_view(s, t, inset, dark) }
 }
 
 fn field(label: &'static str, edit: &TextEdit, key: &'static str, lines: f32, t: tok::Theme) -> El {
@@ -355,7 +366,7 @@ fn row_el(thread: &Thread, selected: bool, idx: usize, t: tok::Theme, dark: bool
 }
 
 fn list_view(s: &State, t: tok::Theme, inset: f32, dark: bool) -> El {
-    let tab = |label: &'static str, split: Split| {
+    let tab = |label: String, split: Split| {
         let active = s.split == split;
         text(label)
             .font(if active { TextStyle { weight: 700.0, ..type_::LABEL } } else { type_::LABEL })
@@ -370,10 +381,24 @@ fn list_view(s: &State, t: tok::Theme, inset: f32, dark: bool) -> El {
                 }
             })
     };
+    let counts = |key: &str| match s.counts.get(key) {
+        Some(n) if *n > 0 => format!(" {n}"),
+        _ => String::new(),
+    };
+    let important_label = format!("Important{}", counts("important"));
+    let other_label = format!("Other{}", counts("other"));
+    let drafts_count = if s.counts.get("drafts").copied().unwrap_or(0) > 0 {
+        format!(" {}", s.counts["drafts"])
+    } else if s.split == Split::Drafts && s.loaded && !s.threads.is_empty() {
+        format!(" {}", s.threads.len())
+    } else {
+        String::new()
+    };
+    let drafts_label = format!("Drafts{drafts_count}");
     let header = row().w_full().h(48.0).pl(12.0 + inset).pr(12.0).gap(4.0).center_y().fill(t.card)
-        .child(tab("Important", Split::Important))
-        .child(tab("Other", Split::Other))
-        .child(tab("Drafts", Split::Drafts))
+        .child(tab(important_label, Split::Important))
+        .child(tab(other_label, Split::Other))
+        .child(tab(drafts_label, Split::Drafts))
         .child(el().grow(1.0))
         .child(text(if s.offline { "offline" } else { "" }).font(type_::LABEL).color(t.text_secondary));
 
@@ -529,6 +554,52 @@ fn send_reply(s: &mut State) {
     // Composer stays open with its text until the lane confirms the send.
 }
 
+
+fn submit_ask(s: &mut State) {
+    let prompt = s.ask_input.text.trim().to_string();
+    if prompt.is_empty() || s.ask_busy { return }
+    s.ask_busy = true;
+    s.ask_answer = String::new();
+    let thread_id = s.open.as_ref().map(|d| d.id.clone());
+    std::thread::spawn(move || {
+        let result = api::ask(&prompt, thread_id.as_deref());
+        if let Ok(mut q) = ASKED.lock() { q.push(result); }
+    });
+}
+
+fn ask_key(s: &mut State, ev: &KeyEvent, _tx: &mut Tx) -> bool {
+    if ev.key == Key::Enter {
+        submit_ask(s);
+        return true;
+    }
+    if ev.key == Key::Escape {
+        s.asking = false;
+        return true;
+    }
+    false
+}
+
+fn ask_view(s: &State, t: tok::Theme, inset: f32, dark: bool) -> El {
+    let thread_note = if s.open.is_some() { " — about the open thread" } else { "" };
+    let mut body = col().w_full().padding(18.0).gap(14.0).scroll(ScrollSpec::default()).shrink().min_h(0.0).grow(1.0)
+        .child(text_input(&s.ask_input, type_::BODY).key("ask-input").label("Ask anything about your mail").w_full().color(t.text).fill(t.control_off).radius(radius::SM).padding(8.0)
+            .on_edit(|s: &mut State| &mut s.ask_input)
+            .on_input_key(|s: &mut State, ev: &KeyEvent, tx: &mut Tx| ask_key(s, ev, tx)));
+    if s.ask_busy {
+        body = body.child(text("Thinking\u{2026}").font(type_::BODY).color(t.text_secondary));
+    } else if !s.ask_answer.is_empty() {
+        body = body.child(text(s.ask_answer.clone()).font(type_::BODY).color(t.text).w_full().wrap());
+    } else {
+        body = body.child(text("Answers use your mailbox as context. Try: what needs a reply first?").font(type_::LABEL).color(t.text_secondary).w_full().wrap());
+    }
+    col().w_full().h_full().fill(t.bg)
+        .child(row().w_full().h(48.0).pl(12.0 + inset).pr(12.0).center_y().fill(t.card)
+            .child(text("Ask AI").font(type_::TITLE).color(t.text))
+            .child(text(thread_note).font(type_::LABEL).color(tok::accent(0, dark))))
+        .child(body)
+        .child(row().w_full().h(28.0).px(14.0).center_y()
+            .child(text("Enter ask · Esc close").font(type_::LABEL).color(t.text_secondary)))
+}
 
 fn approve_viewed_draft(s: &mut State) {
     let Some(id) = s.viewing_draft.take() else { return };
@@ -718,6 +789,10 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     match &ev.key {
         Key::Escape => {
+            if s.asking {
+                s.asking = false;
+                return true;
+            }
             if s.viewing_draft.is_some() {
                 s.viewing_draft = None;
                 return true;
@@ -791,6 +866,11 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             };
             act(s, if starred { "unstar" } else { "star" });
         }
+        Key::Command(cmd) if *cmd == 'j' => {
+            s.asking = true;
+            s.ask_answer = String::new();
+            tx.focus("ask-input", false);
+        }
         Key::Text(ch) if ch == "h" && s.split != Split::Drafts => {
             s.snoozing = true;
         }
@@ -837,8 +917,9 @@ fn main() {
         let had_open = s.open.is_some();
         if let Some(answer) = s.latest.take() {
                     match answer {
-                Answer::List(split, Ok(threads)) => {
+                Answer::List(split, Ok((threads, counts))) => {
                     s.loaded = true;
+                    s.counts = counts;
                     if split == s.split {
                         let same = threads.len() == s.threads.len()
                             && threads.iter().zip(s.threads.iter()).all(|(a, b)| {
@@ -893,6 +974,17 @@ fn main() {
             if !s.last_query.is_empty() {
                 s.latest.request(Fetch::Search(s.last_query.clone()), fetch);
             }
+        }
+        let asked = ASKED.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
+        if !asked.is_empty() {
+            for result in asked {
+                s.ask_busy = false;
+                match result {
+                    Ok(answer) => s.ask_answer = answer,
+                    Err(err) => s.ask_answer = format!("Ask failed: {err}"),
+                }
+            }
+            changed = true;
         }
         let undos = UNDONE.lock().map(|mut d| std::mem::take(&mut *d)).unwrap_or_default();
         if !undos.is_empty() {
