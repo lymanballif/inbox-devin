@@ -635,10 +635,16 @@ fn edit_viewed_draft(s: &mut State, tx: &mut Tx) {
     // A dirty composer holds an unsent new message: stash it as a user draft
     // before reusing the buffer, unless it's this same draft's edit session.
     let dirty = !s.to.text.trim().is_empty() || !s.subject.text.trim().is_empty() || !s.body.text.trim().is_empty();
-    let same_edit = s.editing_draft.as_ref().is_some_and(|d| d.id == id)
-        || (s.to.text.trim() == draft.to.iter().map(|a| a.email.clone()).collect::<Vec<_>>().join(", ")
-            && s.subject.text.trim() == draft.subject.trim()
-            && s.body.text.trim() == draft.body.trim());
+    let matches = |d: &Draft| {
+        s.to.text.trim() == d.to.iter().map(|a| a.email.clone()).collect::<Vec<_>>().join(", ")
+            && s.subject.text.trim() == d.subject.trim()
+            && s.body.text.trim() == d.body.trim()
+    };
+    // No stash when the buffer holds this same edit session, or the unchanged
+    // content of the draft being edited — that content still exists as its
+    // pending draft, so overwriting it loses nothing and stashing would duplicate it.
+    let represented = s.editing_draft.as_ref().is_some_and(|d| matches(d));
+    let same_edit = s.editing_draft.as_ref().is_some_and(|d| d.id == id) || matches(&draft) || represented;
     if dirty && !same_edit {
         let to = s.to.text.split(',').map(|e| api::Address { name: String::new(), email: e.trim().to_string() })
             .filter(|a| !a.email.is_empty()).collect::<Vec<_>>();
