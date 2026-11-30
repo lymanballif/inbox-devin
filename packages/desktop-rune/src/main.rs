@@ -169,6 +169,9 @@ fn act(s: &mut State, action: &'static str) {
             }
         }
         "star" | "unstar" => {
+            if let Some(d) = &mut s.open {
+                if d.id == id { d.starred = action == "star"; }
+            }
             if let Some(t) = s.threads.iter_mut().find(|t| t.id == id) {
                 t.starred = action == "star";
                 s.version += 1;
@@ -292,7 +295,13 @@ fn row_el(thread: &Thread, selected: bool, idx: usize, t: tok::Theme) -> El {
         .center_y()
         .radius(radius::SM)
         .fill(if selected { t.control_off } else { t.bg })
-        .on_press(move |s: &mut State| { s.cursor = idx; if s.split != Split::Drafts { open_thread(s, id.clone()) } })
+        .on_press(move |s: &mut State| {
+            s.cursor = idx;
+            if s.searching || s.split != Split::Drafts {
+                s.searching = false;
+                open_thread(s, id.clone());
+            }
+        })
         .child(left)
         .child(middle)
         .child(right)
@@ -549,7 +558,11 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             refresh_list(s);
         }
         Key::Text(ch) if ch == "s" => {
-            let starred = s.threads.get(s.cursor).map(|t| t.starred).unwrap_or(false);
+            let starred = if let Some(d) = &s.open {
+                d.starred
+            } else {
+                s.threads.get(s.cursor).map(|t| t.starred).unwrap_or(false)
+            };
             act(s, if starred { "unstar" } else { "star" });
         }
         Key::Text(ch) if ch == "1" => {
