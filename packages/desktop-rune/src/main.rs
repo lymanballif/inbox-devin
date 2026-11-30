@@ -9,6 +9,11 @@ use api::{Draft, Thread, ThreadDetail};
 use rune::tok::{self, radius, type_, TextStyle};
 use rune::{App, AppSpec, Cx, El, GrowthSpec, Key, KeyEvent, Latest, ScrollSpec, TextEdit, Tx, col, el, icon, row, text, text_input};
 
+// Completed undo operations, pushed by detached undo workers and drained in poll.
+// A queue rather than a Latest lane: every `z` press must fire its own undo, and
+// Latest would drop a second press while the first is in flight.
+static UNDONE: std::sync::Mutex<Vec<()>> = std::sync::Mutex::new(Vec::new());
+
 static ATTACH: rune::Icon = rune::Icon { name: "attach", view: 24.0, body: r#"<path d="M16.5 6v11.5c0 2.21-1.79 4-4 4s-4-1.79-4-4V5c0-1.38 1.12-2.5 2.5-2.5s2.5 1.12 2.5 2.5v10.5c0 .55-.45 1-1 1s-1-.45-1-1V6H10v9.5c0 1.38 1.12 2.5 2.5 2.5s2.5-1.12 2.5-2.5V5c0-2.21-1.79-4-4-4S7 2.79 7 5v12.5c0 3.04 2.46 5.5 5.5 5.5s5.5-2.46 5.5-5.5V6h-1.5z" fill="currentColor"/>"# };
 static STAR: rune::Icon = rune::Icon { name: "star", view: 24.0, body: r#"<path d="M12 17.27L18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z" fill="currentColor"/>"# };
 
@@ -153,7 +158,7 @@ fn open_thread(s: &mut State, id: String) {
     s.latest.request(Fetch::Detail(id.clone()), fetch);
     if s.threads.iter().any(|t| t.id == id && t.unread) {
         let read_id = id.clone();
-        std::thread::spawn(move || { let _ = api::act("read", &[read_id]); });
+        std::thread::spawn(move || { let _ = api::act_silent("read", &[read_id]); });
     }
 }
 
@@ -605,7 +610,11 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             act(s, if starred { "unstar" } else { "star" });
         }
         Key::Text(ch) if ch == "z" => {
-            std::thread::spawn(|| { let _ = api::undo(); });
+            std::thread::spawn(|| {
+                if api::undo().is_ok() {
+                    if let Ok(mut done) = UNDONE.lock() { done.push(()); }
+                }
+            });
         }
         Key::Text(ch) if ch == "1" => {
             s.open = None;
@@ -688,6 +697,17 @@ fn main() {
             if !s.last_query.is_empty() {
                 s.latest.request(Fetch::Search(s.last_query.clone()), fetch);
             }
+        }
+        let undos = UNDONE.lock().map(|mut d| std::mem::take(&mut *d)).unwrap_or_default();
+        if !undos.is_empty() {
+            // The undo reverted server state the detail view caches (star, read):
+            // refetch the open conversation so its flags match again.
+            if let Some(d) = &s.open {
+                let id = d.id.clone();
+                s.pending_detail = Some(id.clone());
+                s.latest.request(Fetch::Detail(id), fetch);
+            }
+            changed = true;
         }
         if let Some(result) = s.send_lane.take() {
             match result {
